@@ -199,6 +199,67 @@ BTreeSearchResult btree_search(Node *x, int key) {
 }
 
 /**
+ * @brief Divide um filho cheio de um nó interno de uma Árvore B em dois nós.
+ * 
+ * @details Recebe um nó interno não-cheio `x` e o índice `i` de um filho `y = x->childs[i]`
+ *          que está cheio (`2 * T_PARAM - 1` chaves). Aloca um novo nó `z` para receber a
+ *          metade superior das chaves (e filhos, se `y` não for folha), promove a chave
+ *          mediana de `y` para a posição `i` de `x` e encaixa `z` como filho `i + 1` de `x`.
+ *          Mantém a integridade dos ponteiros `parent` em todos os nós afetados.
+ * 
+ * @param[in,out] x Ponteiro para o nó pai (não-cheio) onde a chave mediana será inserida.
+ * @param[in] i Índice do filho cheio em `x->childs` que será dividido.
+ */
+void btree_split_child(Node *x, int i) {
+    Node *y = x->childs[i]; // Filho cheio que será dividido
+    Node *z = node_alloc(y->isLeaf); // Novo nó que receberá a metade direita de `y`
+    
+    assert(z != NULL); // Verifica falhas de alocação de memória
+
+    z->parent = x; // O novo nó `z` também é filho de `x`
+    z->keys_size = T_PARAM - 1; // `z` receberá `T_PARAM - 1` chaves
+
+    // Copia as `T_PARAM - 1` maiores chaves de `y` para `z`
+    // (índices `T_PARAM` até `2 * T_PARAM - 2` de `y`)
+    for (int j = 0; j < T_PARAM - 1; j++) {
+        z->keys[j] = y->keys[j + T_PARAM];
+    }
+
+    // Se `y` não for folha, transfere também os `T_PARAM` últimos filhos de `y` para `z`
+    if (!y->isLeaf) {
+        for (int j = 0; j < T_PARAM; j++) {
+            z->childs[j] = y->childs[j + T_PARAM];
+            
+            if (z->childs[j]) {
+                z->childs[j]->parent = z; // Atualiza o pai do filho transferido
+            }
+            
+            y->childs[j + T_PARAM] = NULL; // Limpa a referência antiga em `y`
+        }
+    }
+
+    // Reduz o tamanho de `y` para manter apenas as `T_PARAM - 1` menores chaves
+    // (a chave mediana fica em `y->keys[T_PARAM - 1]`)
+    y->keys_size = T_PARAM - 1;
+
+    // Desloca os filhos de `x` à direita de `i` uma posição para abrir espaço para `z`
+    for (int j = x->keys_size; j >= i + 1; j--) {
+        x->childs[j + 1] = x->childs[j];
+    }
+    
+    x->childs[i + 1] = z;
+
+    // Desloca as chaves de `x` a partir de `i` uma posição à direita para receber a mediana
+    for (int j = x->keys_size - 1; j >= i; j--) {
+        x->keys[j + 1] = x->keys[j];
+    }
+
+    // Promove a chave mediana de `y` para `x` e atualiza a contagem de chaves de `x`
+    x->keys[i] = y->keys[T_PARAM - 1];
+    x->keys_size++;
+}
+
+/**
  * @brief Insere um novo nó em uma árvore BST.
  * 
  * @param[in] T Ponteiro para a árvore BST onde o nó deve ser inserido.
