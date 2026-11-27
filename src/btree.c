@@ -164,49 +164,6 @@ void bst_insert(BST *T, Node *z) {
 }
 
 /**
- * @brief Busca e retorna o nó com a menor chave maior que a chave de x (o sucessor em-ordem de x)
- * 
- * @param[in] x Ponteiro para o nó predecessor em-ordem do nó que será buscado.
- * 
- * @return Ponteiro para o nó sucessor em-ordem de x, ou NULL caso nenhum sucessor seja encontrado.
- */
-Node *bst_successor(Node *x) {
-    if (x->right) { // Se ele tiver um filho à direita, o sucessor vai estar lá
-        return bst_minimum(x->right);
-    }
-
-    // Se não tinha filho à direita, sobe e procura o sucessor a partir dos nós ancestrais
-    Node *y = x->parent;
-    while (y && x == y->right) { // Enquanto `y` for não-nulo e `x` for filho à direita de `y`
-        x = y;
-        y = y->parent;
-    }
-
-    return y;
-}
-
-/**
- * @brief Busca e retorna o nó com a maior chave menor que a chave de x (o predecessor em-ordem de x)
- * 
- * @param[in] x Ponteiro para o nó sucessor em-ordem do nó que será buscado.
- * 
- * @return Ponteiro para o nó predecessor em-ordem de x, ou NULL caso nenhum predecessor seja encontrado.
- */
-Node *bst_predecessor(Node *x) {
-    if (x->left) { 
-        return bst_maximum(x->left);
-    }
-
-    Node *y = x->parent;
-    while (y && x == y->left) {
-        x = y;
-        y = y->parent;
-    }
-
-    return y;
-}
-
-/**
  * @brief Busca por um nó em uma subárvore BST que contenha uma chave específica.
  * 
  * @param[in] x Ponteiro para o nó raíz da subárvore BST onde a busca será realizada.
