@@ -95,39 +95,35 @@ Node *getRight(Node *x, int keyIndex) {
 }
 
 /**
- * @brief Busca e retorna o menor nó encontrado em uma subárvore BST.
+ * @brief Busca e retorna a menor chave contida em uma subárvore B.
  * 
- * @param[in] x Ponteiro não-nulo para a raíz da subárvore alvo.
+ * @param[in] x Ponteiro não-nulo para o nó raiz da subárvore alvo.
  * 
- * @return Ponteiro para o menor nó encontrado na subárvore alvo.
+ * @returns A menor chave inteira encontrada na subárvore.
  */
-Node *bst_minimum(Node* x) {
-    Node *y = NULL; // Ponteiro que armazenará a posição anterior de x
-
-    while (x) { // Enquanto x for não-nulo
-        y = x; // Armazena o endereço atual de x
-        x = x->left; // Desce o ponteiro x pela esquerda
+int btree_minimum(Node *x) {
+    // Desce sempre pelo filho mais à esquerda até alcançar uma folha
+    while (!x->isLeaf) {
+        x = x->childs[0];
     }
 
-    return y;
+    return x->keys[0]; // Retorna a primeira chave do nó (a menor)
 }
 
 /**
- * @brief Busca e retorna o maior nó encontrado em uma subárvore BST.
+ * @brief Busca e retorna a maior chave contida em uma subárvore B.
  * 
- * @param[in] x Ponteiro não-nulo para a raíz da subárvore alvo.
+ * @param[in] x Ponteiro não-nulo para o nó raiz da subárvore alvo.
  * 
- * @return Ponteiro para o maior nó encontrado na subárvore alvo.
+ * @returns A maior chave inteira encontrada na subárvore.
  */
-Node *bst_maximum(Node *x) {         
-    Node *y = NULL; // Ponteiro que armazenará a posição anterior de x
-
-    while (x) { // Enquanto x for não-nulo
-        y = x; // Armazena o endereço atual de x
-        x = x->right; // Desce o ponteiro x pela direita
+int btree_maximum(Node *x) {
+    // Desce sempre pelo filho mais à direita até alcançar uma folha
+    while (!x->isLeaf) {
+        x = x->childs[x->keys_size];
     }
 
-    return y;
+    return x->keys[x->keys_size - 1]; // Retorna a última chave do nó (a maior)
 }
 
 /**
