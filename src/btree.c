@@ -60,6 +60,36 @@ void node_free(Node *n) {
 }
 
 /**
+ * @brief Encontra o nó à esquerda de uma chave em um nó de uma árvore B.
+ * 
+ * @param[in] x Ponteiro para o nó que se deseja encontrar o filho à esquerda.
+ * 
+ * @returns Ponteiro para o nó filho à esquerda da chave especificada.
+ */
+Node *getLeft(Node *x, int keyIndex) {
+    if (x) {
+        x = x->childs[keyIndex];
+    }
+
+    return x;
+}
+
+/**
+ * @brief Encontra o nó à direita de uma chave em um nó de uma árvore B.
+ * 
+ * @param[in] x Ponteiro para o nó que se deseja encontrar o filho à direita.
+ * 
+ * @returns Ponteiro para o nó filho à direita da chave especificada.
+ */
+Node *getRight(Node *x, int keyIndex) {
+    if (x) {
+        x = x->childs[keyIndex + 1];
+    }
+
+    return x;
+}
+
+/**
  * @brief Busca e retorna o menor nó encontrado em uma subárvore BST.
  * 
  * @param[in] x Ponteiro não-nulo para a raíz da subárvore alvo.
@@ -161,28 +191,6 @@ void bst_insert(BST *T, Node *z) {
         // Se `z` tiver uma chave maior que a do seu pai, inserimos `z` à direita
         y->right = z;
     }
-}
-
-/**
- * @brief Busca por um nó em uma subárvore BST que contenha uma chave específica.
- * 
- * @param[in] x Ponteiro para o nó raíz da subárvore BST onde a busca será realizada.
- * @param[in] key Chave do nó que será buscado.
- * 
- * @return Ponteiro para o nó encontrado, ou NULL caso nenhum nó contendo a chave especificada seja encontrado.
- */
-Node *bst_search(Node *x, int key) {
-    while (x && key != x->key) { // Enquanto `x` for não-nulo e não tiver a chave desejada
-        if (key < x->key) {
-            // Se a chave desejada for menor, desce pela subárvore esquerda
-            x = x->left;
-        } else {
-            // Se a chave desejada for maior, desce pela subárvore direita
-            x = x->right;
-        }
-    }
-
-    return x;
 }
 
 /**
