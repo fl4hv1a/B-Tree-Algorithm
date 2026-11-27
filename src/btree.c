@@ -20,6 +20,11 @@ typedef struct BTree {
     Node *root; // Raíz da árvore
 } BTree;
 
+typedef struct BTreeSearchResult {
+    Node *node; // Ponteiro para o nó onde a chave foi encontrada (ou `NULL`)
+    int index;  // Índice da chave no arranjo de chaves do nó (ou `-1`, se não encontrada)
+} BTreeSearchResult;
+
 /**
  * @brief Encontra o maior entre dois inteiros.
  * 
