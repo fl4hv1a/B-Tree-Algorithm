@@ -246,7 +246,7 @@ void btree_split_child(Node *x, int i) {
     for (int j = x->keys_size; j >= i + 1; j--) {
         x->childs[j + 1] = x->childs[j];
     }
-    
+
     x->childs[i + 1] = z;
 
     // Desloca as chaves de `x` a partir de `i` uma posição à direita para receber a mediana
@@ -257,6 +257,100 @@ void btree_split_child(Node *x, int i) {
     // Promove a chave mediana de `y` para `x` e atualiza a contagem de chaves de `x`
     x->keys[i] = y->keys[T_PARAM - 1];
     x->keys_size++;
+}
+
+/**
+ * @brief Insere uma chave em uma subárvore B cuja raiz `x` não esteja cheia.
+ * 
+ * @details Se `x` for folha, desloca as chaves maiores para a direita e insere `key` em
+ *          ordem crescente. Caso contrário, localiza o filho apropriado para descer; se esse
+ *          filho estiver cheio, invoca `btree_split_child()` preventivamente e reavalia em
+ *          qual dos dois novos filhos deve prosseguir recursivamente.
+ * 
+ * @param[in,out] x Ponteiro para o nó raiz (não-cheio) da subárvore alvo.
+ * @param[in] key Chave inteira a ser inserida.
+ */
+void btree_insert_nonfull(Node *x, int key) {
+    int i = x->keys_size - 1; // Começa pela última chave válida de `x`
+
+    if (x->isLeaf) {
+        // Desloca para a direita todas as chaves maiores que `key`
+        while (i >= 0 && key < x->keys[i]) {
+            x->keys[i + 1] = x->keys[i];
+            i--;
+        }
+
+        // Insere `key` na posição ordenada e incrementa a contagem de chaves
+        x->keys[i + 1] = key;
+        x->keys_size++;
+    } else {
+        // Encontra o índice do filho onde `key` deve ser inserida
+        while (i >= 0 && key < x->keys[i]) {
+            i--;
+        }
+        i++; // `i` agora aponta para o filho `x->childs[i]`
+
+        // Se o filho escolhido estiver cheio, divide-o antes de descer
+        if (x->childs[i]->keys_size == 2 * T_PARAM - 1) {
+            btree_split_child(x, i);
+
+            // A chave mediana subiu para `x->keys[i]`.
+            // Se `key` for maior que essa mediana, devemos descer pelo novo filho à direita (`i + 1`)
+            if (key > x->keys[i]) {
+                i++;
+            }
+        }
+
+        // Desce recursivamente para o filho não-cheio
+        btree_insert_nonfull(x->childs[i], key);
+    }
+}
+
+/**
+ * @brief Insere uma nova chave em uma Árvore B mantendo todas as suas propriedades.
+ * 
+ * @details Trata três cenários:
+ *          1. Árvore vazia: aloca uma raiz folha e insere a chave;
+ *          2. Raiz cheia (`2 * T_PARAM - 1` chaves): aloca uma nova raiz interna, vincula
+ *             a raiz antiga como seu primeiro filho, realiza o split e insere a chave;
+ *          3. Raiz não-cheia: repassa para `btree_insert_nonfull()`.
+ * 
+ * @param[in,out] T Ponteiro para a Árvore B onde a chave será inserida.
+ * @param[in] key Chave inteira a ser inserida.
+ */
+void btree_insert(BTree *T, int key) {
+    // Caso 1: Árvore vazia, cria a raiz
+    if (!T->root) {
+        Node *r = node_alloc(true);
+
+        assert(r != NULL); // Verifica se houve falha de alocação de memória
+
+        r->keys[0] = key;
+        r->keys_size = 1;
+
+        T->root = r;
+
+        return;
+    }
+
+    Node *r = T->root;
+
+    // Caso 2: A raiz está cheia, a árvore precisa crescer um nível para cima
+    if (r->keys_size == 2 * T_PARAM - 1) {
+        Node *s = node_alloc(false); // a nova raiz é um nó interno
+
+        assert(s != NULL);
+
+        T->root = s;                 // `s` vira a nova raiz da árvore
+        s->childs[0] = r;            // A raiz antiga vira o filho 0 de `s`
+        r->parent = s;               // Atualiza o ponteiro pai da raiz antiga
+
+        btree_split_child(s, 0);     // Divide a raíz antiga em dois filhos de `s`
+        btree_insert_nonfull(s, key); // Insere `key` a partir da nova raiz não-cheia
+    } else {
+        // Caso 3: A raiz não está cheia, insere diretamente descendo a partir dela
+        btree_insert_nonfull(r, key);
+    }
 }
 
 /**
