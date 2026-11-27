@@ -164,6 +164,41 @@ void bst_free(BST *T) {
 }
 
 /**
+ * @brief Busca por uma chave em uma subárvore B.
+ * 
+ * @param[in] x Ponteiro para o nó raiz da subárvore onde a busca será realizada.
+ * @param[in] key Chave a ser buscada.
+ * 
+ * @return Estrutura `BTreeSearchResult` contendo `{nó, índice}` se encontrada,
+ *         ou `{NULL, -1}` caso contrário.
+ */
+BTreeSearchResult btree_search(Node *x, int key) {
+    while (x) {
+        int i = 0;
+
+        // Encontra a primeira chave em `x` que seja >= `key`
+        while (i < x->keys_size && key > x->keys[i]) {
+            i++;
+        }
+
+        // Verifica se encontrou a chave exatamente na posição `i`
+        if (i < x->keys_size && key == x->keys[i]) {
+            return (BTreeSearchResult){ x, i };
+        }
+
+        // Se chegou em uma folha e não encontrou, a chave não está na árvore
+        if (x->isLeaf) {
+            return (BTreeSearchResult){ NULL, -1 };
+        }
+
+        // Desce para o filho correspondente ao intervalo da chave
+        x = x->childs[i];
+    }
+
+    return (BTreeSearchResult){ NULL, -1 };
+}
+
+/**
  * @brief Insere um novo nó em uma árvore BST.
  * 
  * @param[in] T Ponteiro para a árvore BST onde o nó deve ser inserido.
