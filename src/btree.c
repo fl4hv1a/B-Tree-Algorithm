@@ -350,6 +350,317 @@ void btree_insert(BTree *T, int key) {
 }
 
 /**
+ * @brief Funde dois filhos adjacentes de um nó interno de uma Árvore B.
+ * 
+ * @param[in,out] x Ponteiro para o nó pai interno onde ocorrerá a fusão.
+ * @param[in] idx Índice da chave separadora em `x->keys` (funde `childs[idx]` com `childs[idx + 1]`).
+ */
+void btree_merge(Node *x, int idx) {
+    Node *child = x->childs[idx]; // Filho à esquerda da chave separadora
+    Node *sibling = x->childs[idx + 1]; // Filho à direita da chave separadora
+    const int base = child->keys_size; // Em chamadas padrão, `base == T_PARAM - 1`
+
+    // Desce a chave separadora de `x` para o final de `child`
+    child->keys[base] = x->keys[idx];
+
+    // Copia todas as chaves de `sibling` para `child` logo após a chave separadora
+    for (int i = 0; i < sibling->keys_size; i++) {
+        child->keys[base + 1 + i] = sibling->keys[i];
+    }
+
+    // Se não forem folhas, transfere também todos os filhos de `sibling` para `child`
+    if (!child->isLeaf) {
+        for (int i = 0; i <= sibling->keys_size; i++) {
+            child->childs[base + 1 + i] = sibling->childs[i];
+            if (child->childs[base + 1 + i]) {
+                child->childs[base + 1 + i]->parent = child; // Atualiza o pai do filho transferido
+            }
+        }
+    }
+
+    // Atualiza a quantidade total de chaves em `child`
+    child->keys_size += sibling->keys_size + 1; // `+1`, pois a chave separadora foi inserida junto
+
+    // Desloca as chaves restantes de `x` uma posição à esquerda para cobrir `idx`
+    for (int i = idx + 1; i < x->keys_size; i++) {
+        x->keys[i - 1] = x->keys[i];
+    }
+
+    // Desloca os ponteiros de filhos de `x` à direita de `sibling` uma posição à esquerda
+    for (int i = idx + 2; i <= x->keys_size; i++) {
+        x->childs[i - 1] = x->childs[i];
+    }
+
+    // Limpa a última posição de filho que ficou ociosa e decrementa o tamanho de `x`
+    x->childs[x->keys_size] = NULL;
+    x->keys_size--;
+
+    // Desaloca o nó `sibling`, que já teve todo o seu conteúdo transferido para `child`
+    node_free(sibling);
+}
+
+/**
+ * @brief Empresta uma chave do irmão esquerdo para o filho em `idx`.
+ * 
+ * @param[in,out] x Ponteiro para o nó pai interno.
+ * @param[in] idx Índice do filho que receberá a chave emprestada.
+ */
+void btree_borrow_from_prev(Node *x, int idx) {
+    Node *child = x->childs[idx];
+    Node *sibling = x->childs[idx - 1];
+
+    // Abre espaço na posição 0 de `child->keys` deslocando suas chaves à direita
+    for (int i = child->keys_size - 1; i >= 0; i--) {
+        child->keys[i + 1] = child->keys[i];
+    }
+
+    // Se `child` não for folha, desloca também seus ponteiros de filhos à direita
+    if (!child->isLeaf) {
+        for (int i = child->keys_size; i >= 0; i--) {
+            child->childs[i + 1] = child->childs[i];
+        }
+    }
+
+    // A chave separadora do pai desce para o início de `child`
+    child->keys[0] = x->keys[idx - 1];
+
+    // O último filho de `sibling` passa a ser o primeiro filho de `child`
+    if (!child->isLeaf) {
+        child->childs[0] = sibling->childs[sibling->keys_size];
+        if (child->childs[0]) {
+            child->childs[0]->parent = child;
+        }
+        sibling->childs[sibling->keys_size] = NULL; // Limpa a referência antiga em `sibling`
+    }
+
+    // A maior chave de `sibling` sobe para ocupar o lugar da separadora no pai `x`
+    x->keys[idx - 1] = sibling->keys[sibling->keys_size - 1];
+
+    child->keys_size++;
+    sibling->keys_size--;
+}
+
+/**
+ * @brief Empresta uma chave do irmão direito para `x`.
+ * 
+ * @param[in,out] x Ponteiro para o nó pai interno.
+ * @param[in] idx Índice do filho que receberá a chave emprestada.
+ */
+void btree_borrow_from_next(Node *x, int idx) {
+    Node *child = x->childs[idx];
+    Node *sibling = x->childs[idx + 1];
+
+    // A chave separadora do pai desce para o final de `child`
+    child->keys[child->keys_size] = x->keys[idx];
+
+    // O primeiro filho de `sibling` passa a ser o último filho de `child`
+    if (!child->isLeaf) {
+        child->childs[child->keys_size + 1] = sibling->childs[0];
+        if (child->childs[child->keys_size + 1]) {
+            child->childs[child->keys_size + 1]->parent = child;
+        }
+    }
+
+    // A menor chave de `sibling` sobe para ocupar o lugar da separadora no pai `x`
+    x->keys[idx] = sibling->keys[0];
+
+    // Desloca as chaves restantes de `sibling` uma posição à esquerda
+    for (int i = 1; i < sibling->keys_size; i++) {
+        sibling->keys[i - 1] = sibling->keys[i];
+    }
+
+    // Se `sibling` não for folha, desloca seus filhos à esquerda e limpa a última posição
+    if (!sibling->isLeaf) {
+        for (int i = 1; i <= sibling->keys_size; i++) {
+            sibling->childs[i - 1] = sibling->childs[i];
+        }
+        sibling->childs[sibling->keys_size] = NULL;
+    }
+
+    child->keys_size++;
+    sibling->keys_size--;
+}
+
+/**
+ * @brief Garante que o filho em `idx` possua ao menos `T_PARAM` chaves antes da descida.
+ * 
+ * @details Aplica as regras do Caso 3 de remoção do Cormen:
+ *          - Caso 3a (esquerdo): empresta do irmão esquerdo se ele tiver >= `T_PARAM` chaves;
+ *          - Caso 3a (direito): empresta do irmão direito se ele tiver >= `T_PARAM` chaves;
+ *          - Caso 3b: se nenhum irmão puder emprestar, funde o filho em `idx` com um irmão adjacente
+ *            (com o direito, ou com o esquerdo caso `idx` seja o último filho de `x`).
+ * 
+ * @param[in,out] x Ponteiro para o nó pai interno.
+ * @param[in] idx Índice do filho de `x` que está com apenas `T_PARAM - 1` chaves.
+ */
+void btree_fill_child(Node *x, int idx) {
+    if (idx > 0 && x->childs[idx - 1]->keys_size >= T_PARAM) {
+        // Caso 3a: irmão esquerdo tem chaves sobrando
+        btree_borrow_from_prev(x, idx);
+    } else if (idx < x->keys_size && x->childs[idx + 1]->keys_size >= T_PARAM) {
+        // Caso 3a: irmão direito tem chaves sobrando
+        btree_borrow_from_next(x, idx);
+    } else {
+        // Caso 3b: ambos os irmãos adjacentes têm apenas `T_PARAM - 1` chaves -> funde
+        if (idx < x->keys_size) {
+            btree_merge(x, idx);     // Funde `childs[idx]` com o irmão direito
+        } else {
+            btree_merge(x, idx - 1); // `idx` é o último filho: funde com o irmão esquerdo
+        }
+    }
+}
+
+/**
+ * @brief Remove recursivamente uma chave de uma subárvore B seguindo os casos do Cormen.
+ * 
+ * @details Mantém a invariante de que, ao entrar em qualquer nó `x` (exceto possivelmente a raiz),
+ *          `x->keys_size >= T_PARAM`. Trata diretamente:
+ *          - Caso 1: chave encontrada em uma folha;
+ *          - Caso 2a/2b/2c: chave encontrada em um nó interno (substituição por predecessor,
+ *            substituição por sucessor ou fusão dos filhos adjacentes);
+ *          - Caso 3a/3b: chave não está em `x`, garantindo via `btree_fill_child()` que o filho
+ *            escolhido tenha >= `T_PARAM` chaves antes da chamada recursiva.
+ * 
+ * @param[in,out] x Ponteiro para o nó raiz da subárvore atual.
+ * @param[in] key Chave inteira a ser removida.
+ */
+void btree_delete_rec(Node *x, int key) {
+    // Encontra o primeiro índice `idx` onde `x->keys[idx] >= key`
+    int idx = 0;
+    while (idx < x->keys_size && x->keys[idx] < key) {
+        idx++;
+    }
+
+    // --- A chave `key` foi encontrada diretamente no nó `x` ---
+    if (idx < x->keys_size && x->keys[idx] == key) {
+        if (x->isLeaf) {
+            // Caso 1: `x` é folha, remove `x->keys[idx]` deslocando o restante à esquerda
+            for (int i = idx + 1; i < x->keys_size; i++) {
+                x->keys[i - 1] = x->keys[i];
+            }
+            x->keys_size--;
+        } else {
+            // Caso 2: `x` é nó interno
+            Node *left_child = x->childs[idx];
+            Node *right_child = x->childs[idx + 1];
+
+            if (left_child->keys_size >= T_PARAM) {
+                // Caso 2a: filho esquerdo tem >= `T_PARAM` chaves -> substitui pelo predecessor
+                int pred = btree_maximum(left_child);
+                x->keys[idx] = pred;
+                btree_delete_rec(left_child, pred);
+            } else if (right_child->keys_size >= T_PARAM) {
+                // Caso 2b: filho direito tem >= `T_PARAM` chaves -> substitui pelo sucessor
+                int succ = btree_minimum(right_child);
+                x->keys[idx] = succ;
+                btree_delete_rec(right_child, succ);
+            } else {
+                // Caso 2c: ambos têm `T_PARAM - 1` chaves -> funde `left_child`, `key` e `right_child`
+                btree_merge(x, idx);
+                // Agora `key` está dentro de `left_child` (que tem `2 * T_PARAM - 1` chaves)
+                btree_delete_rec(left_child, key);
+            }
+        }
+    } else {
+        // --- A chave `key` não está em `x` ---
+        if (x->isLeaf) {
+            // Chegou a uma folha sem encontrar: a chave não existe na árvore
+            return;
+        }
+
+        // Registra se `key` deve estar na subárvore do último filho de `x`
+        bool is_last_child = (idx == x->keys_size);
+
+        // Caso 3: se o filho onde vamos descer só tem `T_PARAM - 1` chaves, reforça-o antes
+        if (x->childs[idx]->keys_size < T_PARAM) {
+            btree_fill_child(x, idx);
+        }
+
+        // Se o último filho foi fundido com o penúltimo, `x->keys_size` diminuiu em 1
+        // e o nó fundido agora está em `idx - 1`
+        if (is_last_child && idx > x->keys_size) {
+            btree_delete_rec(x->childs[idx - 1], key);
+        } else {
+            btree_delete_rec(x->childs[idx], key);
+        }
+    }
+}
+
+/**
+ * @brief Remove uma chave de uma Árvore B mantendo todas as suas propriedades.
+ * 
+ * @details Delega a remoção para `btree_delete_rec()` e, ao retornar, verifica se a raiz
+ *          ficou sem chaves:
+ *          - Se a raiz era folha, a árvore ficou vazia;
+ *          - Se a raiz era nó interno, seu único filho restante assume como
+ *            nova raiz, reduzindo a altura da árvore em 1.
+ *          Em ambos os casos, a raiz antiga é desalocada.
+ * 
+ * @param[in,out] T Ponteiro para a Árvore B onde a chave será removida.
+ * @param[in] key Chave inteira a ser removida.
+ */
+void btree_delete(BTree *T, int key) {
+    if (!T || !T->root) {
+        return; // Árvore vazia: nada a remover
+    }
+
+    btree_delete_rec(T->root, key);
+
+    // Se a raiz ficou vazia após a remoção (por esvaziar a única folha ou por merge dos seus 2 filhos)
+    if (T->root->keys_size == 0) {
+        Node *old_root = T->root;
+
+        if (old_root->isLeaf) {
+            // A última chave da árvore foi removida: árvore volta ao estado vazio (`NULL`)
+            T->root = NULL;
+        } else {
+            // A altura da árvore encolhe em 1: o filho resultante do merge vira a nova raiz
+            T->root = old_root->childs[0];
+            T->root->parent = NULL;
+        }
+
+        node_free(old_root);
+    }
+}
+
+/**
+ * @brief Remove uma chave de uma Árvore B mantendo todas as suas propriedades.
+ * 
+ * @details Delega a remoção para `btree_delete_rec()` e, ao retornar, verifica se a raiz
+ *          ficou sem chaves (`keys_size == 0`):
+ *          - Se a raiz era folha, a árvore ficou vazia (`T->root = NULL`);
+ *          - Se a raiz era nó interno, seu único filho restante (`childs[0]`) assume como
+ *            nova raiz, reduzindo a altura da árvore em 1.
+ *          Em ambos os casos, a raiz antiga é desalocada.
+ * 
+ * @param[in,out] T Ponteiro para a Árvore B onde a chave será removida.
+ * @param[in] key Chave inteira a ser removida.
+ */
+void btree_delete(BTree *T, int key) {
+    if (!T || !T->root) {
+        return; // Árvore vazia: nada a remover
+    }
+
+    btree_delete_rec(T->root, key);
+
+    // Se a raiz ficou vazia após a remoção (por esvaziar a única folha ou por merge dos seus 2 filhos)
+    if (T->root->keys_size == 0) {
+        Node *old_root = T->root;
+
+        if (old_root->isLeaf) {
+            // A última chave da árvore foi removida: árvore volta ao estado vazio (`NULL`)
+            T->root = NULL;
+        } else {
+            // A altura da árvore encolhe em 1: o filho resultante do merge vira a nova raiz
+            T->root = old_root->childs[0];
+            T->root->parent = NULL;
+        }
+
+        node_free(old_root);
+    }
+}
+
+/**
  * @brief Insere um novo nó em uma árvore BST.
  * 
  * @param[in] T Ponteiro para a árvore BST onde o nó deve ser inserido.
