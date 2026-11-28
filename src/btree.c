@@ -624,43 +624,6 @@ void btree_delete(BTree *T, int key) {
 }
 
 /**
- * @brief Remove uma chave de uma Árvore B mantendo todas as suas propriedades.
- * 
- * @details Delega a remoção para `btree_delete_rec()` e, ao retornar, verifica se a raiz
- *          ficou sem chaves (`keys_size == 0`):
- *          - Se a raiz era folha, a árvore ficou vazia (`T->root = NULL`);
- *          - Se a raiz era nó interno, seu único filho restante (`childs[0]`) assume como
- *            nova raiz, reduzindo a altura da árvore em 1.
- *          Em ambos os casos, a raiz antiga é desalocada.
- * 
- * @param[in,out] T Ponteiro para a Árvore B onde a chave será removida.
- * @param[in] key Chave inteira a ser removida.
- */
-void btree_delete(BTree *T, int key) {
-    if (!T || !T->root) {
-        return; // Árvore vazia: nada a remover
-    }
-
-    btree_delete_rec(T->root, key);
-
-    // Se a raiz ficou vazia após a remoção (por esvaziar a única folha ou por merge dos seus 2 filhos)
-    if (T->root->keys_size == 0) {
-        Node *old_root = T->root;
-
-        if (old_root->isLeaf) {
-            // A última chave da árvore foi removida: árvore volta ao estado vazio (`NULL`)
-            T->root = NULL;
-        } else {
-            // A altura da árvore encolhe em 1: o filho resultante do merge vira a nova raiz
-            T->root = old_root->childs[0];
-            T->root->parent = NULL;
-        }
-
-        node_free(old_root);
-    }
-}
-
-/**
  * @brief Calcula recursivamente o tamanho (quantidade de nós) de uma subárvore BST.
  * 
  * @param[in] x Ponteiro para a raíz da subárvore BST a ser calculada.
