@@ -939,170 +939,432 @@ int arr_remove(int *arr, int N, int value) {
 }
 
 /**
- * @brief Verifica recursivamente se todos os nós de uma subárvore respeitam as propriedades BST.
+ * @brief Insere um inteiro em um arranjo já ordenado mantendo a ordenação crescente.
  * 
- * @param[in] n Ponteiro para o nó raiz da subárvore a ser validada.
- * @param[in] min_node Ponteiro para o nó que servirá como limite inferior exclusivo (ou `NULL` se não houver limite).
- * @param[in] max_node Ponteiro para o nó que servirá como limite superior exclusivo (ou `NULL` se não houver limite).
+ * @details Desloca para a direita os elementos maiores que `value` (como um passo do
+ *          Insertion Sort) e insere `value` na posição correta, evitando a necessidade
+ *          de reordenar o vetor inteiro com `qsort()` a cada passo do teste.
  * 
- * @return Resultado da validação da subárvore.
+ * @param[in,out] arr Ponteiro para o arranjo ordenado (com capacidade para ao menos `N + 1` itens).
+ * @param[in] N Quantidade atual de elementos válidos no arranjo.
+ * @param[in] value Valor inteiro a ser inserido.
  * 
- * @retval - `true`: Se todos os nós estiverem dentro dos limites permitidos;
- * @retval - `false`: Caso algum nó seja encontrado fora dos limites permitidos.
+ * @return O novo tamanho do arranjo (`N + 1`).
  */
-bool valid_bst(Node *n, Node *min_node, Node *max_node) {
-    if (!n) return true; // Uma subárvore vazia (`NULL`) já é uma BST válida
+int arr_insert_sorted(int *arr, int N, int value) {
+    int i = N - 1;
 
-    // A chave do nó atual deve ser maior que a do limite inferior
-    if (min_node && n->key <= min_node->key) return false;
-    
-    // A chave do nó atual deve ser menor que a do limite superior
-    if (max_node && n->key >= max_node->key) return false;
+    while (i >= 0 && arr[i] > value) {
+        arr[i + 1] = arr[i];
+        i--;
+    }
 
-    // Ao descer pela esquerda: o teto passa a ser o nó atual, o mínimo continua o mesmo
-    // Ao descer pela direita: o piso passa a ser o nó atual, o máximo continua o mesmo
-    return valid_bst(n->left, min_node, n) && valid_bst(n->right, n, max_node);
+    arr[i + 1] = value;
+
+    return N + 1;
 }
 
 /**
- * @brief Valida estruturalmente se uma subárvore obedece a todas as
- *        propriedades de uma árvore AVL.
+ * @brief Percorre uma subárvore B em-ordem e armazena suas chaves em um vetor com checagem de limite.
  * 
- * @param[in] n Ponteiro para o nó raiz da subárvore a ser validada.
+ * @details Funciona de forma semelhante a `btree_store()`, porém interrompe imediatamente com
+ *          `false` caso a árvore possua mais chaves do que `max_size`. Isso evita estouro de
+ *          buffer e dispensa uma travessia prévia com `btree_size()`.
+ * 
+ * @param[in] nd Ponteiro para o nó raiz da subárvore a ser percorrida.
+ * @param[out] arr Ponteiro para o vetor onde as chaves serão gravadas.
+ * @param[in,out] index Ponteiro para o índice de escrita atual (deve iniciar em `0`).
+ * @param[in] max_size Capacidade máxima esperada de chaves em `arr`.
+ * 
+ * @return Status da extração.
+ * 
+ * @retval - `true`: se todas as chaves foram extraídas sem exceder `max_size`;
+ * @retval - `false`: se a subárvore contiver mais do que `max_size` chaves.
+ */
+bool btree_store_checked(const Node *nd, int *arr, int *index, const int max_size) {
+    if (!nd) {
+        return true;
+    }
+
+    for (int i = 0; i < nd->keys_size; i++) {
+        if (!nd->isLeaf) {
+            if (!btree_store_checked(nd->childs[i], arr, index, max_size)) {
+                return false;
+            }
+        }
+
+        if (*index >= max_size) {
+            return false; // A árvore contém mais chaves do que o esperado
+        }
+        arr[(*index)++] = nd->keys[i];
+    }
+
+    if (!nd->isLeaf) {
+        if (!btree_store_checked(nd->childs[nd->keys_size], arr, index, max_size)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/**
+ * @brief Verifica se uma subárvore B possui exatamente as mesmas chaves (em-ordem)
+ *        de um vetor de referência já ordenado, sem alocar memória dinâmica.
+ * 
+ * @param[in] nd Ponteiro para o nó raiz da subárvore B a ser verificada.
+ * @param[in] sorted_data Ponteiro para o vetor de referência (obrigatoriamente em ordem crescente).
+ * @param[in] N Quantidade de elementos contidos em `sorted_data`.
+ * @param[out] scratch_buf Vetor auxiliar pré-alocado de tamanho >= `N` para receber o percurso.
+ * 
+ * @return Resultado da validação dos dados.
+ * 
+ * @retval - `true`: se a subárvore contiver exatamente as mesmas `N` chaves em ordem crescente;
+ * @retval - `false`: caso a quantidade ou qualquer chave divirja.
+ */
+bool btree_check_sorted(const Node *nd, const int *const sorted_data, const int N, int *scratch_buf) {
+    if (N == 0) {
+        return (nd == NULL); // Convenção: árvore vazia deve ter `root == NULL`
+    }
+    if (!nd) {
+        return false;
+    }
+
+    int index = 0;
+    if (!btree_store_checked(nd, scratch_buf, &index, N)) {
+        return false; // Havia mais do que `N` chaves na árvore
+    }
+
+    if (index != N) {
+        return false; // Havia menos do que `N` chaves na árvore
+    }
+
+    for (int i = 0; i < N; i++) {
+        if (sorted_data[i] != scratch_buf[i]) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/**
+ * @brief Verifica se uma subárvore B possui exatamente as mesmas chaves (em-ordem)
+ *        de um vetor de referência arbitrário (não necessariamente ordenado).
+ * 
+ * @param[in] nd Ponteiro para o nó raiz da subárvore B a ser verificada.
+ * @param[in] data Ponteiro para o vetor contendo as chaves de referência.
+ * @param[in] N Quantidade de elementos contidos em `data`.
+ * 
+ * @return Resultado da validação dos dados.
+ * 
+ * @retval - `true`: se a subárvore contiver exatamente as mesmas chaves em-ordem do vetor;
+ * @retval - `false`: caso haja divergência de tamanho, chaves ou falha de alocação.
+ */
+bool btree_check(const Node *nd, const int *const data, const int N) {
+    if (N == 0) {
+        return (nd == NULL);
+    }
+
+    int *sorted_copy = (int *) malloc(sizeof(int) * N);
+    int *scratch_buf = (int *) malloc(sizeof(int) * N);
+    if (!sorted_copy || !scratch_buf) {
+        free(sorted_copy);
+        free(scratch_buf);
+        return false;
+    }
+
+    memcpy(sorted_copy, data, sizeof(int) * N);
+    qsort(sorted_copy, N, sizeof(int), int_comp);
+
+    bool match = btree_check_sorted(nd, sorted_copy, N, scratch_buf);
+
+    free(scratch_buf);
+    free(sorted_copy);
+
+    return match;
+}
+
+/**
+ * @brief Valida recursivamente todas as invariantes estruturais de uma subárvore B.
+ * 
+ * @details Verifica para cada nó visitado:
+ *          1. Integridade do ponteiro `parent`;
+ *          2. Limites de ocupação: `[1, 2t-1]` na raiz e `[t-1, 2t-1]` nos demais nós;
+ *          3. Ordenação estrita crescente das chaves dentro do nó e respeito aos limites de intervalo
+ *             `(min_key, max_key)` impostos pelos ancestrais;
+ *          4. Profundidade uniforme de todas as folhas (via `leaf_depth`);
+ *          5. Consistência entre `isLeaf` e os ponteiros em `childs` (filhos ativos não-nulos em
+ *             nós internos e todas as posições ociosas zeradas com `NULL`).
+ * 
+ * @param[in] n Ponteiro para o nó atual a ser validado.
+ * @param[in] expected_parent Ponteiro esperado para `n->parent` (`NULL` na raiz).
+ * @param[in] min_key Ponteiro para o limite inferior exclusivo das chaves de `n` (ou `NULL`).
+ * @param[in] max_key Ponteiro para o limite superior exclusivo das chaves de `n` (ou `NULL`).
+ * @param[in] depth Profundidade atual do nó (raiz = `0`).
+ * @param[in,out] leaf_depth Ponteiro para a profundidade de referência das folhas (inicia em `-1`).
+ * @param[in] is_root Indica se `n` é o nó raiz da Árvore B.
  * 
  * @return Resultado da validação da subárvore.
  * 
- * @retval - `true`: Se for uma AVL perfeitamente válida;
- * @retval - `false`: Caso alguma propriedade seja violada.
+ * @retval - `true`: se todos os nós respeitam integralmente as propriedades da Árvore B;
+ * @retval - `false`: caso qualquer invariante estrutural seja violada.
  */
-// bool valid_avl(Node *n) {
-//     if (!n) return true; // Uma subárvore vazia é uma AVL válida
+bool valid_btree_node(
+            const Node *n,
+            const Node *expected_parent,
+            const int *min_key,
+            const int *max_key,
+            int depth,
+            int *leaf_depth,
+            bool is_root
+        ) {
+    if (!n) {
+        return false; // Um ponteiro de filho ativo nunca pode ser NULL
+    }
 
-//     // Valida se a altura armazenada no nó atual condiz com a sua altura real
-//     if (n->height != compute_real_height(n)) return false;
+    // 1. Valida a integridade bidirecional do ponteiro `parent`
+    if (n->parent != expected_parent) {
+        return false;
+    }
 
-//     // Valida se o balanceamento retornado no nó atual condiz com o seu balanceamento real
-//     int balance = get_balance(n);
-//     if (balance != compute_real_height(n->left) - compute_real_height(n->right)) {
-//         return false;
-//     }
+    // 2. Valida os limites de ocupação de chaves (`keys_size`)
+    // Na convenção adotada (`T->root == NULL` quando vazia), toda raiz existente tem >= 1 chave
+    const int min_keys = is_root ? 1 : (T_PARAM - 1);
+    const int max_keys = 2 * T_PARAM - 1;
+    if (n->keys_size < min_keys || n->keys_size > max_keys) {
+        return false;
+    }
 
-//     // Valida o fator de balanceamento
-//     if (balance < -ALLOWED_IMBALANCE || balance > ALLOWED_IMBALANCE) {
-//         return false; // O nó está desbalanceado, então não é uma AVL válida
-//     }
+    // 3. Valida a ordenação das chaves do nó e limites de intervalo entre nós, Propriedades 1 e 3
+    for (int i = 0; i < n->keys_size; i++) {
+        if (i > 0 && n->keys[i - 1] >= n->keys[i]) {
+            return false; // Chaves fora de ordem ou duplicadas dentro do nó
+        }
+        if (min_key && n->keys[i] <= *min_key) {
+            return false; // Chave viola o piso definido pelos ancestrais
+        }
+        if (max_key && n->keys[i] >= *max_key) {
+            return false; // Chave viola o teto definido pelos ancestrais
+        }
+    }
 
-//     // Valida se os ponteiros estão corretamente bidirecionais
-//     if (n->left && n->left->parent != n) {
-//         return false;
-//     }
-//     if (n->right && n->right->parent != n) {
-//         return false;
-//     }
+    // 4. Regras específicas de nós folha, Propriedades 2 e 4
+    if (n->isLeaf) {
+        // Todas as folhas devem estar exatamente na mesma profundidade
+        if (*leaf_depth == -1) {
+            *leaf_depth = depth;
+        } else if (depth != *leaf_depth) {
+            return false;
+        }
 
-//     // Valida a propriedade BST (menores à esquerda e maiores à direita)
-//     if (!valid_bst(n, NULL, NULL)) return false;
+        // Validação estrutural: nenhum ponteiro de filho pode estar preenchido em uma folha
+        for (int i = 0; i < 2 * T_PARAM; i++) {
+            if (n->childs[i] != NULL) {
+                return false;
+            }
+        }
 
-//     // Continua a validação descendo recursivamente para todos os nós descendentes
-//     return valid_avl(n->left) && valid_avl(n->right);
-// }
+        return true;
+    }
+
+    // 5. Regras específicas de nós internos: valida os `keys_size + 1` filhos ativos
+    for (int i = 0; i <= n->keys_size; i++) {
+        const int *child_min = (i == 0) ? min_key : &n->keys[i - 1];
+        const int *child_max = (i == n->keys_size) ? max_key : &n->keys[i];
+
+        if (!valid_btree_node(n->childs[i], n, child_min, child_max, depth + 1, leaf_depth, false)) {
+            return false;
+        }
+    }
+
+    // Validação estrutural: posições ociosas de `childs` devem permanecer zeradas (`NULL`)
+    for (int i = n->keys_size + 1; i < 2 * T_PARAM; i++) {
+        if (n->childs[i] != NULL) {
+            return false;
+        }
+    }
+
+    return true;
+}
 
 /**
- * @brief Valida exaustivamente uma estrutura AVL testando todas as permutações 
- *        possíveis de inserções e remoções para um determinado conjunto de entrada.
+ * @brief Valida estruturalmente se uma árvore obedece a todas as propriedades
+ *        de uma Árvore B de grau mínimo `T_PARAM`.
+ * 
+ * @param[in] root Ponteiro para o nó raiz da Árvore B a ser validada.
+ * 
+ * @return Resultado da validação completa da árvore.
+ * 
+ * @retval - `true`: se for uma Árvore B perfeitamente válida (incluindo árvore vazia);
+ * @retval - `false`: caso qualquer propriedade estrutural seja violada.
+ */
+bool valid_btree(const Node *root) {
+    if (!root) {
+        return true; // Uma árvore vazia (`NULL`) é válida
+    }
+
+    int leaf_depth = -1; // Será fixado pela primeira folha visitada
+    return valid_btree_node(root, NULL, NULL, NULL, 0, &leaf_depth, true);
+}
+
+/**
+ * @brief Valida exaustivamente a Árvore B testando todas as permutações possíveis
+ *        de inserções e remoções para um conjunto de entrada.
+ * 
+ * @details Para cada par de permutações `(inserção, remoção)` gerado via `perm_next()`,
+ *          insere todos os `N` elementos um a um e depois os remove um a um. A cada operação,
+ *          verifica a consistência das chaves em-ordem (`btree_check_sorted`), todas as
+ *          invariantes estruturais (`valid_btree`) e a corretude da busca (`btree_search`).
  * 
  * @param[in] data_base Arranjo contendo o conjunto de chaves para os testes (deve estar ordenado!).
  * @param[in] N Tamanho do arranjo `data_base`.
- * @param[out] tested_count Ponteiro para armazenar o total de permutações testadas com sucesso.
+ * @param[out] tested_count Ponteiro para armazenar o total de permutações validadas com sucesso.
  * 
  * @return Código de retorno do resultado da validação.
  * 
- * @retval - `0`: Se a árvore permanecer válida em 100% dos cenários de teste;
- * @retval - `1`: Falha na alocação de memória para os arranjos auxiliares na heap;
- * @retval - `2`: Falha na alocação de memória para a raiz da árvore (`bst_alloc`);
- * @retval - `3`: Inconsistência de dados - `bst_check` falhou após uma INSERÇÃO;
- * @retval - `4`: Estrutura inválida - `valid_avl` falhou após uma INSERÇÃO;
- * @retval - `5`: Inconsistência de dados - `bst_check` falhou após uma REMOÇÃO;
- * @retval - `6`: Estrutura inválida - `valid_avl` falhou após uma REMOÇÃO.
+ * @retval - `0`: A árvore permaneceu válida em 100% dos cenários de teste;
+ * @retval - `1`: Falha na alocação de memória para os arranjos auxiliares;
+ * @retval - `2`: Falha na alocação de memória para a estrutura da árvore (`btree_alloc`);
+ * @retval - `3`: Inconsistência de dados (`btree_check_sorted` falhou) após uma INSERÇÃO;
+ * @retval - `4`: Estrutura inválida (`valid_btree` falhou) após uma INSERÇÃO;
+ * @retval - `5`: Falha na busca (`btree_search` não encontrou a chave recém-inserida);
+ * @retval - `6`: Inconsistência de dados (`btree_check_sorted` falhou) após uma REMOÇÃO;
+ * @retval - `7`: Estrutura inválida (`valid_btree` falhou) após uma REMOÇÃO;
+ * @retval - `8`: Falha na busca (`btree_search` ainda encontrou a chave recém-removida).
  */
-// int brute_force_avl_validation(const int *data_base, const int N, unsigned long long *tested_count) {
-//     int status = 0; // Inicializado com "Sucesso"
+int brute_force_btree_validation(const int *data_base, const int N, unsigned long long *tested_count) {
+    int status = 0; // Inicializado com "Sucesso"
 
-//     int *data_insert = (int *) malloc(sizeof(int) * N);
-//     int *data_remove = (int *) malloc(sizeof(int) * N);
-//     int *arr = (int *) malloc(sizeof(int) * N);
+    int *data_insert = (int *) malloc(sizeof(int) * N);
+    int *data_remove = (int *) malloc(sizeof(int) * N);
+    int *expected = (int *) malloc(sizeof(int) * N);
+    int *tree_buf = (int *) malloc(sizeof(int) * N);
 
-//     if (!data_insert || !data_remove || !arr) {
-//         status = 1;
-//         goto cleanup;
-//     }
+    if (!data_insert || !data_remove || !expected || !tree_buf) {
+        status = 1;
+        goto cleanup;
+    }
 
-//     memcpy(data_insert, data_base, sizeof(int) * N);
-//     *tested_count = 0; // O número de permutações validadas com sucesso
+    memcpy(data_insert, data_base, sizeof(int) * N);
+    *tested_count = 0ULL; // Número de permutações validadas com sucesso
 
-//     do { // Loop de Inserção
-//         memcpy(data_remove, data_base, sizeof(int) * N);
+    do { // Loop de Inserção
+        memcpy(data_remove, data_base, sizeof(int) * N);
 
-//         do { // Loop de Remoção
-//             BST *T = bst_alloc();
-//             if (!T) {
-//                 status = 2; // Falhou ao alocar a árvore
-//                 goto cleanup;
-//             }
+        do { // Loop de Remoção
+            BTree *T = btree_alloc();
+            if (!T) {
+                status = 2; // Falhou ao alocar a árvore
+                goto cleanup;
+            }
 
-//             // Teste de Inserções
-//             for (int i = 0; i < N; i++) {
-//                 Node *nd = node_alloc(data_insert[i]);
-//                 avl_insert(T, nd);
+            #ifdef SHOW_STEPS
+                printf("\n----------- teste nº %llu -----------\n", (*tested_count) + 1);
+                printf("Ordem de inserção -> ");
+                data_print(data_insert, N);
+                printf("Ordem de remoção  -> ");
+                data_print(data_remove, N);
+                printf("\n");
+            #endif
 
-//                 if (!bst_check(T->root, data_insert, i + 1)) {
-//                     bst_free(T);
-//                     status = 3; // Dados inconsistentes
-//                     goto cleanup;
-//                 }
-                
-//                 if (!valid_avl(T->root)) {
-//                     bst_free(T);
-//                     status = 4; // Estrutura AVL inválida
-//                     goto cleanup;
-//                 }
-//             }
-            
-//             int asize = N;
-//             memcpy(arr, data_insert, sizeof(int) * asize);
-            
-//             // Teste de Remoções
-//             for (int i = 0; i < N; i++) {
-//                 avl_delete(T, bst_search(T->root, data_remove[i]));
-//                 asize = arr_remove(arr, asize, data_remove[i]);
-                
-//                 if (!bst_check(T->root, arr, asize)) {
-//                     bst_free(T);
-//                     status = 5; // Dados inconsistentes
-//                     goto cleanup;
-//                 }
-                
-//                 if (!valid_avl(T->root)) {
-//                     bst_free(T);
-//                     status = 6; // Estrutura AVL inválida
-//                     goto cleanup;
-//                 }
-//             }
+            int expected_size = 0;
 
-//             bst_free(T);
-//             (*tested_count)++;
+            // --- Fase de Inserções ---
+            for (int i = 0; i < N; i++) {
+                const int key = data_insert[i];
+                btree_insert(T, key);
+                expected_size = arr_insert_sorted(expected, expected_size, key);
 
-//         } while (perm_next(data_remove, N));
-//     } while (perm_next(data_insert, N));
+                #ifdef SHOW_STEPS
+                    printf(">> Inserido %02d:\n", key);
+                    btree_print(T);
+                    btree_printTree(T);
+                    printf("\n");
+                #endif
 
-// cleanup:
-//     // Esse bloco será executado tanto em sucesso quanto em falha
-//     if (data_remove) free(data_remove);
-//     if (data_insert) free(data_insert);
-//     if (arr) free(arr);
-    
-//     return status;
-// }
+                if (!btree_check_sorted(T->root, expected, expected_size, tree_buf)) {
+                    btree_free(T);
+                    status = 3; // Dados inconsistentes após inserção
+                    goto cleanup;
+                }
+
+                if (!valid_btree(T->root)) {
+                    btree_free(T);
+                    status = 4; // Estrutura B-Tree inválida após inserção
+                    goto cleanup;
+                }
+
+                // Valida se `btree_search` localiza exatamente a chave recém-inserida
+                BTreeSearchResult res = btree_search(T->root, key);
+                if (!res.node || res.index < 0 || res.index >= res.node->keys_size || res.node->keys[res.index] != key) {
+                    btree_free(T);
+                    status = 5; // `btree_search` falhou após inserção
+                    goto cleanup;
+                }
+            }
+
+            #ifdef SHOW_STEPS
+                printf("Árvore após todas as INSERÇÕES:\n");
+                btree_printTree(T);
+                printf("\n");
+            #endif
+
+            // --- Fase de Remoções ---
+            // Neste ponto, `expected` já está ordenado e contém todas as `N` chaves
+            for (int i = 0; i < N; i++) {
+                const int key = data_remove[i];
+                btree_delete(T, key);
+                expected_size = arr_remove(expected, expected_size, key);
+
+                #ifdef SHOW_STEPS
+                    printf(">> Removido %02d:\n", key);
+                    btree_print(T);
+                    btree_printTree(T);
+                    printf("\n");
+                #endif
+
+                if (!btree_check_sorted(T->root, expected, expected_size, tree_buf)) {
+                    btree_free(T);
+                    status = 6; // Dados inconsistentes após remoção
+                    goto cleanup;
+                }
+
+                if (!valid_btree(T->root)) {
+                    btree_free(T);
+                    status = 7; // Estrutura B-Tree inválida após remoção
+                    goto cleanup;
+                }
+
+                // Valida se `btree_search` confirma que a chave removida não existe mais
+                BTreeSearchResult res = btree_search(T->root, key);
+                if (res.node != NULL || res.index != -1) {
+                    btree_free(T);
+                    status = 8; // `btree_search` falhou após remoção
+                    goto cleanup;
+                }
+            }
+
+            #ifdef SHOW_STEPS
+                printf("Árvore após todas as REMOÇÕES:\n");
+                btree_printTree(T);
+                printf("\n");
+            #endif
+
+            btree_free(T);
+            (*tested_count)++;
+
+        } while (perm_next(data_remove, N));
+    } while (perm_next(data_insert, N));
+
+cleanup:
+    if (tree_buf) free(tree_buf);
+    if (expected) free(expected);
+    if (data_remove) free(data_remove);
+    if (data_insert) free(data_insert);
+
+    return status;
+}
 
 int main() {
     int DATA_BASE[] = {1, 2, 3, 4, 5};
@@ -1113,43 +1375,49 @@ int main() {
 
     unsigned long long permutacoesTestadas = 0ULL;
 
-    // printf("\nIniciando bateria de testes AVL...\n");
+    printf("\nIniciando bateria de testes B-Tree (T_PARAM = %d, N = %d)...\n", T_PARAM, N);
 
-    // int status = brute_force_avl_validation(DATA_BASE, N, &permutacoesTestadas);
+    int status = brute_force_btree_validation(DATA_BASE, N, &permutacoesTestadas);
 
-    // if (status == 0) {
-    //     printf("\n%llu permutações distintas de inserções e remoções foram validadas com sucesso!\n", permutacoesTestadas);
-    //     return EXIT_SUCCESS;
-    // } else {
-    //     printf("\nErro: Testes abortados prematuramente.\n");
-    //     printf("(Número de permutações bem sucedidas antes da falha: %llu)\n", permutacoesTestadas);
-    //     printf("Detalhamento do erro: ");
+    if (status == 0) {
+        printf("\n%llu permutações distintas de inserções e remoções foram validadas com sucesso!\n", permutacoesTestadas);
+        return EXIT_SUCCESS;
+    } else {
+        printf("\nErro: Testes abortados prematuramente.\n");
+        printf("(Número de permutações bem sucedidas antes da falha: %llu)\n", permutacoesTestadas);
+        printf("Detalhamento do erro: ");
 
-    //     switch (status) {
-    //         case 1:
-    //             printf("Código [1]: Falha de alocação de memória (arranjos auxiliares).\n");
-    //             break;
-    //         case 2:
-    //             printf("Código [2]: Falha de alocação de memória (\"bst_alloc\").\n");
-    //             break;
-    //         case 3:
-    //             printf("Código [3]: Inconsistência nos dados (\"bst_check\" falhou) após uma inserção.\n");
-    //             break;
-    //         case 4:
-    //             printf("Código [4]: Estrutura inválida (\"valid_avl\" falhou) após uma inserção.\n");
-    //             break;
-    //         case 5:
-    //             printf("Código [5]: Inconsistência nos dados (\"bst_check\" falhou) após uma remoção.\n");
-    //             break;
-    //         case 6:
-    //             printf("Código [6]: Estrutura inválida (\"valid_avl\" falhou) após uma remoção.\n");
-    //             break;
-    //         default:
-    //             printf("Código [?]: Erro desconhecido.\n");
-    //             break;
-    //     }
+        switch (status) {
+            case 1:
+                printf("Código [1]: Falha de alocação de memória (arranjos auxiliares).\n");
+                break;
+            case 2:
+                printf("Código [2]: Falha de alocação de memória (\"btree_alloc\").\n");
+                break;
+            case 3:
+                printf("Código [3]: Inconsistência nos dados (\"btree_check_sorted\" falhou) após uma inserção.\n");
+                break;
+            case 4:
+                printf("Código [4]: Estrutura inválida (\"valid_btree\" falhou) após uma inserção.\n");
+                break;
+            case 5:
+                printf("Código [5]: Falha na busca (\"btree_search\" não encontrou chave recém-inserida).\n");
+                break;
+            case 6:
+                printf("Código [6]: Inconsistência nos dados (\"btree_check_sorted\" falhou) após uma remoção.\n");
+                break;
+            case 7:
+                printf("Código [7]: Estrutura inválida (\"valid_btree\" falhou) após uma remoção.\n");
+                break;
+            case 8:
+                printf("Código [8]: Falha na busca (\"btree_search\" encontrou chave já removida).\n");
+                break;
+            default:
+                printf("Código [?]: Erro desconhecido.\n");
+                break;
+        }
 
-    //     printf("\n");
-    //     return EXIT_FAILURE;
-    // }
+        printf("\n");
+        return EXIT_FAILURE;
+    }
 }
