@@ -127,36 +127,47 @@ int btree_maximum(Node *x) {
 }
 
 /**
- * @brief Aloca uma BST vazia na memória heap.
+ * @brief Aloca uma Árvore B vazia na memória heap.
  * 
- * @return Ponteiro para a BST alocada, ou NULL em caso de falha na alocação.
+ * @return Ponteiro para a Árvore B alocada, ou `NULL` em caso de falha.
  */
-BST *bst_alloc() {
-    return (BST *) calloc(1, sizeof(BST));
+BTree *btree_alloc() {
+    return (BTree *) calloc(1, sizeof(BTree));
 }
 
 /**
- * @brief Desaloca recursivamente (das folhas até a raíz) uma subárvore composta por nós previamente alocados com node_alloc().
+ * @brief Desaloca recursivamente (em pós-ordem) uma subárvore B composta por nós
+ *        previamente alocados com `node_alloc()`.
  * 
- * @param[in] n Ponteiro para o nó raíz da subárvore a ser desalocada.
+ * @param[in] n Ponteiro para o nó raiz da subárvore a ser desalocada.
  */
-void bst_freeRec(Node *n) {
-    if (n) {
-        bst_freeRec(n->left);
-        bst_freeRec(n->right);
-        node_free(n);
+void btree_freeRec(Node *n) {
+    if (!n) {
+        return;
     }
+
+    // Se não for folha, desaloca primeiro todos os `keys_size + 1` filhos
+    if (!n->isLeaf) {
+        for (int i = 0; i <= n->keys_size; i++) {
+            btree_freeRec(n->childs[i]);
+        }
+    }
+
+    node_free(n);
 }
 
 /**
- * @brief Desaloca uma árvore BST (e todos os seus nós) previamente alocada com bst_alloc().
+ * @brief Desaloca uma Árvore B (e todos os seus nós) previamente alocada com `btree_alloc()`.
  * 
- * @param[in] T Ponteiro para a árvore BST a ser desalocada.
+ * @param[in] T Ponteiro para a Árvore B a ser desalocada.
  */
-void bst_free(BST *T) {
-    bst_freeRec(T->root); // Desaloca recursivamente todos os nós
+void btree_free(BTree *T) {
+    if (!T) {
+        return;
+    }
 
-    free(T); // Desaloca a própria estrutura bst
+    btree_freeRec(T->root); // Desaloca recursivamente todos os nós
+    free(T);                // Desaloca a estrutura principal da árvore
 }
 
 /**
@@ -624,57 +635,90 @@ void btree_delete(BTree *T, int key) {
 }
 
 /**
- * @brief Calcula recursivamente o tamanho (quantidade de nós) de uma subárvore BST.
+ * @brief Calcula recursivamente a quantidade total de chaves contidas em uma subárvore B.
  * 
- * @param[in] x Ponteiro para a raíz da subárvore BST a ser calculada.
+ * @param[in] x Ponteiro para o nó raiz da subárvore B a ser contabilizada.
  * 
- * @return Inteiro positivo representando a quantidade de nós existentes na subárvore BST fornecida.
+ * @return Inteiro não-negativo representando o total de chaves armazenadas na subárvore.
  */
-int bst_size(Node *x) {
-    if (!x) // Se `x` for nulo, a subárvore está vazia
-        return 0;
-    else // Conta recursivamente o tamanho atual com o da direita e da esquerda
-        return 1 + bst_size(x->left) + bst_size(x->right);
+int btree_size(Node *x) {
+    if (!x) {
+        return 0; // Uma subárvore vazia possui 0 chaves
+    }
+
+    int total = x->keys_size; // Inicia com a quantidade de chaves do nó atual
+
+    // Soma recursivamente as chaves de todos os filhos
+    if (!x->isLeaf) {
+        for (int i = 0; i <= x->keys_size; i++) {
+            total += btree_size(x->childs[i]);
+        }
+    }
+
+    return total;
 }
 
 /**
- * @brief Imprime recursivamente uma representação textual de uma subárvore BST.
+ * @brief Imprime recursivamente (em-ordem) todas as chaves de uma subárvore B.
  * 
- * @param[in] n Nó raiz da subárvore a ser impressa.
+ * @param[in] n Ponteiro para o nó raiz da subárvore a ser impressa.
  */
-void bst_printRec(Node *n) {
-    if (n) {
-        bst_printRec(n->left);
-        printf("%02d ", n->key);
-        bst_printRec(n->right);
+void btree_printRec(Node *n) {
+    if (!n) {
+        return;
+    }
+
+    for (int i = 0; i < n->keys_size; i++) {
+        if (!n->isLeaf) {
+            btree_printRec(n->childs[i]);
+        }
+        printf("%02d ", n->keys[i]);
+    }
+
+    if (!n->isLeaf) {
+        btree_printRec(n->childs[n->keys_size]);
     }
 }
 
 /**
- * @brief Imprime recursivamente uma representação textual de uma árvore BST.
+ * @brief Imprime uma representação textual linear (em-ordem) de uma Árvore B.
  * 
- * @param[in] T Ponteiro para a BST a ser impressa.
+ * @param[in] T Ponteiro para a Árvore B a ser impressa.
  */
-void bst_print(BST *T) {
-    printf("BST: [ ");
-    bst_printRec(T->root);
+void btree_print(BTree *T) {
+    printf("BTree: [ ");
+
+    if (T) {
+        btree_printRec(T->root);
+    }
+
     printf("]\n");
 }
 
 /**
- * @brief Percorre uma subárvore BST em-ordem e armazena suas chaves em um vetor.
+ * @brief Percorre uma subárvore B em-ordem e armazena suas chaves em um vetor.
  * 
  * @param[in] nd Ponteiro para o nó raiz da subárvore a ser percorrida.
  * @param[out] arr Ponteiro para um vetor (já alocado) onde as chaves serão armazenadas.
- * 
- * @param[in,out] index Ponteiro para a variável inteira que controla a posição atual no vetor. 
+ * @param[in,out] index Ponteiro para a variável inteira que controla a posição atual no vetor.
  *                      Deve apontar para um valor inicial de `0` na primeira chamada.
  */
-void bst_store(Node *nd, int *arr, int *index) {
-    if (nd) {
-        bst_store(nd->left, arr, index); 
-        arr[(*index)++] = nd->key; // Armazena a chave do nó atual e incrementa o índice "compartilhado" do arranjo
-        bst_store(nd->right, arr, index);
+void btree_store(Node *nd, int *arr, int *index) {
+    if (!nd) {
+        return;
+    }
+
+    // Percurso em-ordem: intercala cada filho `childs[i]` com a chave `keys[i]`
+    for (int i = 0; i < nd->keys_size; i++) {
+        if (!nd->isLeaf) {
+            btree_store(nd->childs[i], arr, index);
+        }
+        arr[(*index)++] = nd->keys[i];
+    }
+
+    // Por fim, percorre o último filho à direita da última chave
+    if (!nd->isLeaf) {
+        btree_store(nd->childs[nd->keys_size], arr, index);
     }
 }
 
@@ -716,93 +760,52 @@ int int_comp(const void *a, const void *b) {
 }
 
 /**
- * @brief Verifica se uma subárvore BST possui exatamente as mesmas chaves
- *        (considerando-se um percurso em-ordem) de um vetor de referência.
+ * @brief Imprime recursivamente a estrutura hierárquica de uma subárvore B no terminal.
  * 
- * @details A validação se inicia comparando o tamanho da árvore com o do vetor.
- *          Após isso, o vetor de referência é copiado e ordenado.
- *          Por fim, extrai as chaves da árvore (também em-ordem)
- *          e realiza uma comparação elemento a elemento.
- * 
- * @param[in] nd Ponteiro para o nó raiz da subárvore BST a ser verificada.
- * @param[in] data Ponteiro constante para um vetor contendo as chaves de referência.
- * @param[in] N Quantidade de elementos contidos no vetor de referência.
- * 
- * @return Resultado da validação da subárvore.
- * 
- * @retval - `true`: se a subárvore contiver exatamente as mesmas chaves em-ordem do vetor;
- * @retval - `false`: caso o tamanho da subárvore seja diferente ou alguma
- *           chave não corresponda ao seu respectivo valor de referência.
- */
-bool bst_check(Node *nd, const int *const data, const int N) {
-    const int tsize = bst_size(nd); // Quantos nós a subárvore tem
-
-    if (tsize != N) { // Se a quantidade é diferente, não podem ser iguais
-        return false;
-    }
-    if (N == 0) { // Se ambos forem vazios, são iguais
-        return true;
-    }
-
-    int *arr = (int *) malloc(sizeof(int) * N);
-    memcpy(arr, data, sizeof(int) * N); // Cria uma cópia do arranjo `data` no arranjo `arr`
-    qsort(arr, N, sizeof(int), int_comp); // Ordena `arr`
-
-    int *tarr = (int *) malloc(sizeof(int) * tsize); // Arranjo para as chaves da árvore 
-    int index = 0; // `bst_store()` requer um índice inicial `0`
-    bst_store(nd, tarr, &index); // Armazena as chaves em-ordem da subárvore em `tarr`
-
-    // for (int i = 0; i < N; i++)
-    //    printf("(%02d ; %02d)\n", arr[i], tarr[i]);
-    // fflush(stdout);
-
-    bool match = true; // Assume que já estão ordenados e percorre procurando algum valor que não seja igual
-    for (int i = 0; i < N && match; i++) {
-        if (arr[i] != tarr[i]) {
-            match = false;
-        }
-    }
-
-    // Desaloca os arranjos auxiliares
-    free(tarr);
-    free(arr);
-
-    return match;
-}
-
-/**
- * @brief Imprime uma representação textual da estrutura geometrica completa de uma subárvore BST deitada no terminal.
- * 
- * @details Utiliza um percurso invertido (Direita->Raiz->Esquerda) e uma identação progressiva
- *          para desenhar a árvore "deitada". A raiz aparece na margem esquerda do terminal,
- *          a subárvore direita cresce para a parte de cima e a esquerda para a parte de baixo.
+ * @details Utiliza indentação proporcional à profundidade para
+ *          exibir cada nó com todas as suas chaves agrupadas entre colchetes, seguido
+ *          pelos seus filhos da esquerda para a direita.
  * 
  * @param[in] root Ponteiro para o nó raiz da subárvore a ser impressa.
- * @param[in] space Quantidade atual de espaços (identação) para o nível de profundidade atual.
+ * @param[in] depth Profundidade atual do nó (deve ser `0` na chamada inicial para a raiz).
  */
-void bst_printTreeRec(Node *root, int space) {
-    if (root) {
-        space += TAB_SIZE;
+void btree_printTreeRec(Node *root, int depth) {
+    if (!root) {
+        return;
+    }
 
-        bst_printTreeRec(root->right, space);
+    // Imprime a indentação correspondente ao nível atual
+    for (int i = 0; i < depth * TAB_SIZE; i++) {
+        printf(" ");
+    }
 
-        printf("\n");
-        for (int i = TAB_SIZE; i < space; i++) {
-            printf(" ");
+    // Imprime todas as chaves agrupadas neste nó
+    printf("[ ");
+    for (int i = 0; i < root->keys_size; i++) {
+        printf("%02d ", root->keys[i]);
+    }
+    printf("]\n");
+
+    // Desce recursivamente para todos os filhos deste nó
+    if (!root->isLeaf) {
+        for (int i = 0; i <= root->keys_size; i++) {
+            btree_printTreeRec(root->childs[i], depth + 1);
         }
-        printf("%02d\n", root->key);
-
-        bst_printTreeRec(root->left, space);
     }
 }
 
 /**
- * @brief Imprime uma representação textual da estrutura geometrica completa de uma árvore BST deitada no terminal.
+ * @brief Imprime uma representação textual da estrutura hierárquica completa de uma Árvore B.
  * 
- * @param[in] T Ponteiro para a árvore BST a ser representada.
+ * @param[in] T Ponteiro para a Árvore B a ser representada.
  */
-void bst_printTree(BST *T) {
-    bst_printTreeRec(T->root, 0);
+void btree_printTree(BTree *T) {
+    if (!T || !T->root) {
+        printf("(árvore vazia)\n");
+        return;
+    }
+
+    btree_printTreeRec(T->root, 0);
 }
 
 
