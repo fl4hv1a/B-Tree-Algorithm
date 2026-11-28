@@ -875,6 +875,19 @@ int arr_insert_sorted(int *arr, int N, int value) {
 }
 
 /**
+ * @brief Embaralha aleatoriamente os elementos de um arranjo no lugar (Fisher-Yates).
+ * 
+ * @param[in,out] arr Ponteiro para o arranjo de inteiros a ser embaralhado.
+ * @param[in] N Quantidade de elementos contidos no arranjo.
+ */
+void arr_shuffle(int *arr, const int N) {
+    for (int i = N - 1; i > 0; i--) {
+        int j = rand() % (i + 1);
+        swap(&arr[i], &arr[j]);
+    }
+}
+
+/**
  * @brief Percorre uma subárvore B em-ordem e armazena suas chaves em um vetor com checagem de limite.
  * 
  * @details Funciona de forma semelhante a `btree_store()`, porém interrompe imediatamente com
@@ -1082,6 +1095,148 @@ bool valid_btree(const Node *root) {
 }
 
 /**
+ * @brief Executa e valida um único cenário completo de inserções e remoções em uma Árvore B.
+ * 
+ * @details Aloca uma Árvore B vazia, insere todas as chaves de `data_insert` e depois remove
+ *          todas as chaves de `data_remove`. A cada operação, valida dados em-ordem
+ *          (`btree_check_sorted()`), invariantes estruturais (`valid_btree()`) e busca (`btree_search()`).
+ * 
+ * @param[in] data_insert Sequência de `N` chaves a serem inseridas.
+ * @param[in] data_remove Sequência de `N` chaves a serem removidas.
+ * @param[in] N Quantidade de elementos nas sequências.
+ * @param[out] expected Buffer pré-alocado de tamanho >= `N` para manter o conjunto esperado ordenado.
+ * @param[out] tree_buf Buffer pré-alocado de tamanho >= `N` para extrair as chaves da árvore.
+ * @param[in] test_id Identificador numérico do teste (usado apenas na impressão via `SHOW_STEPS`).
+ * @param[in] allow_trace Permite a impressão detalhada caso `SHOW_STEPS` esteja definido.
+ * 
+ * @return Código de status do cenário.
+ * 
+ * @retval - `0`: A árvore permaneceu válida durante o cenário de teste;
+ * @retval - `1`: Falha na alocação de memória para os arranjos auxiliares;
+ * @retval - `2`: Falha na alocação de memória para a estrutura da árvore (`btree_alloc`);
+ * @retval - `3`: Inconsistência de dados (`btree_check_sorted` falhou) após uma INSERÇÃO;
+ * @retval - `4`: Estrutura inválida (`valid_btree` falhou) após uma INSERÇÃO;
+ * @retval - `5`: Falha na busca (`btree_search` não encontrou a chave recém-inserida);
+ * @retval - `6`: Inconsistência de dados (`btree_check_sorted` falhou) após uma REMOÇÃO;
+ * @retval - `7`: Estrutura inválida (`valid_btree` falhou) após uma REMOÇÃO;
+ * @retval - `8`: Falha na busca (`btree_search` ainda encontrou uma chave recém-removida).
+ */
+int run_btree_scenario(
+            const int *data_insert,
+            const int *data_remove,
+            const int N,
+            int *expected,
+            int *tree_buf,
+            unsigned long long test_id,
+            bool allow_trace
+        ) {
+    // Faz o compilador não gerar avisos de variável não utilizada
+    (void) test_id;
+    (void) allow_trace;
+
+    BTree *T = btree_alloc();
+    if (!T) {
+        return 2; // Falhou ao alocar a árvore
+    }
+
+    #ifdef SHOW_STEPS
+        if (allow_trace) {
+            printf("\n----------- teste nº %llu -----------\n", test_id);
+            printf("Ordem de inserção -> ");
+            data_print(data_insert, N);
+            printf("Ordem de remoção  -> ");
+            data_print(data_remove, N);
+            printf("\n");
+        }
+    #endif
+
+    int expected_size = 0;
+
+    // --- Inserções ---
+    for (int i = 0; i < N; i++) {
+        const int key = data_insert[i];
+        btree_insert(T, key);
+        expected_size = arr_insert_sorted(expected, expected_size, key);
+
+        #ifdef SHOW_STEPS
+            if (allow_trace) {
+                printf(">> Inserido %02d:\n", key);
+                btree_print(T);
+                btree_printTree(T);
+                printf("\n");
+            }
+        #endif
+
+        if (!btree_check_sorted(T->root, expected, expected_size, tree_buf)) {
+            btree_free(T);
+            return 3; // Dados inconsistentes após inserção
+        }
+
+        if (!valid_btree(T->root)) {
+            btree_free(T);
+            return 4; // Estrutura B-Tree inválida após inserção
+        }
+
+        BTreeSearchResult res = btree_search(T->root, key);
+        if (!res.node || res.index < 0 || res.index >= res.node->keys_size || res.node->keys[res.index] != key) {
+            btree_free(T);
+            return 5; // `btree_search` falhou após inserção
+        }
+    }
+
+    #ifdef SHOW_STEPS
+        if (allow_trace) {
+            printf("Árvore após todas as INSERÇÕES:\n");
+            btree_printTree(T);
+            printf("\n");
+        }
+    #endif
+
+    // --- Remoções ---
+    for (int i = 0; i < N; i++) {
+        const int key = data_remove[i];
+        btree_delete(T, key);
+        expected_size = arr_remove(expected, expected_size, key);
+
+        #ifdef SHOW_STEPS
+            if (allow_trace) {
+                printf(">> Removido %02d:\n", key);
+                btree_print(T);
+                btree_printTree(T);
+                printf("\n");
+            }
+        #endif
+
+        if (!btree_check_sorted(T->root, expected, expected_size, tree_buf)) {
+            btree_free(T);
+            return 6; // Dados inconsistentes após remoção
+        }
+
+        if (!valid_btree(T->root)) {
+            btree_free(T);
+            return 7; // Estrutura B-Tree inválida após remoção
+        }
+
+        BTreeSearchResult res = btree_search(T->root, key);
+        if (res.node != NULL || res.index != -1) {
+            btree_free(T);
+            return 8; // `btree_search` falhou após remoção
+        }
+    }
+
+    #ifdef SHOW_STEPS
+        if (allow_trace) {
+            printf("Árvore após todas as REMOÇÕES:\n");
+            btree_printTree(T);
+            printf("\n");
+        }
+    #endif
+
+    btree_free(T);
+    return 0;
+}
+
+/**
  * @brief Valida exaustivamente a Árvore B testando todas as permutações possíveis
  *        de inserções e remoções para um conjunto de entrada.
  * 
@@ -1126,107 +1281,13 @@ int brute_force_btree_validation(const int *data_base, const int N, unsigned lon
         memcpy(data_remove, data_base, sizeof(int) * N);
 
         do { // Loop de Remoção
-            BTree *T = btree_alloc();
-            if (!T) {
-                status = 2; // Falhou ao alocar a árvore
+            status = run_btree_scenario(data_insert, data_remove, N, expected, tree_buf, (*tested_count) + 1, true);
+
+            if (status != 0) {
                 goto cleanup;
             }
 
-            #ifdef SHOW_STEPS
-                printf("\n----------- teste nº %llu -----------\n", (*tested_count) + 1);
-                printf("Ordem de inserção -> ");
-                data_print(data_insert, N);
-                printf("Ordem de remoção  -> ");
-                data_print(data_remove, N);
-                printf("\n");
-            #endif
-
-            int expected_size = 0;
-
-            // --- Fase de Inserções ---
-            for (int i = 0; i < N; i++) {
-                const int key = data_insert[i];
-                btree_insert(T, key);
-                expected_size = arr_insert_sorted(expected, expected_size, key);
-
-                #ifdef SHOW_STEPS
-                    printf(">> Inserido %02d:\n", key);
-                    btree_print(T);
-                    btree_printTree(T);
-                    printf("\n");
-                #endif
-
-                if (!btree_check_sorted(T->root, expected, expected_size, tree_buf)) {
-                    btree_free(T);
-                    status = 3; // Dados inconsistentes após inserção
-                    goto cleanup;
-                }
-
-                if (!valid_btree(T->root)) {
-                    btree_free(T);
-                    status = 4; // Estrutura B-Tree inválida após inserção
-                    goto cleanup;
-                }
-
-                // Valida se `btree_search` localiza exatamente a chave recém-inserida
-                BTreeSearchResult res = btree_search(T->root, key);
-                if (!res.node || res.index < 0 || res.index >= res.node->keys_size || res.node->keys[res.index] != key) {
-                    btree_free(T);
-                    status = 5; // `btree_search` falhou após inserção
-                    goto cleanup;
-                }
-            }
-
-            #ifdef SHOW_STEPS
-                printf("Árvore após todas as INSERÇÕES:\n");
-                btree_printTree(T);
-                printf("\n");
-            #endif
-
-            // --- Fase de Remoções ---
-            // Neste ponto, `expected` já está ordenado e contém todas as `N` chaves
-            for (int i = 0; i < N; i++) {
-                const int key = data_remove[i];
-                btree_delete(T, key);
-                expected_size = arr_remove(expected, expected_size, key);
-
-                #ifdef SHOW_STEPS
-                    printf(">> Removido %02d:\n", key);
-                    btree_print(T);
-                    btree_printTree(T);
-                    printf("\n");
-                #endif
-
-                if (!btree_check_sorted(T->root, expected, expected_size, tree_buf)) {
-                    btree_free(T);
-                    status = 6; // Dados inconsistentes após remoção
-                    goto cleanup;
-                }
-
-                if (!valid_btree(T->root)) {
-                    btree_free(T);
-                    status = 7; // Estrutura B-Tree inválida após remoção
-                    goto cleanup;
-                }
-
-                // Valida se `btree_search` confirma que a chave removida não existe mais
-                BTreeSearchResult res = btree_search(T->root, key);
-                if (res.node != NULL || res.index != -1) {
-                    btree_free(T);
-                    status = 8; // `btree_search` falhou após remoção
-                    goto cleanup;
-                }
-            }
-
-            #ifdef SHOW_STEPS
-                printf("Árvore após todas as REMOÇÕES:\n");
-                btree_printTree(T);
-                printf("\n");
-            #endif
-
-            btree_free(T);
             (*tested_count)++;
-
         } while (perm_next(data_remove, N));
     } while (perm_next(data_insert, N));
 
@@ -1239,58 +1300,178 @@ cleanup:
     return status;
 }
 
+/**
+ * @brief Executa testes de estresse com árvores profundas (altura >= 3) combinando padrões
+ *        determinísticos (crescente/decrescente) e aleatórios (Fisher-Yates).
+ * 
+ * @param[in] N Quantidade de chaves por cenário.
+ * @param[in] random_rounds Quantidade de rodadas aleatórias além dos 4 cenários determinísticos.
+ * @param[in] seed Semente para a `srand()` dos cenários aleatórios.
+ * @param[out] tested_count Ponteiro para armazenar o total de cenários validados com sucesso.
+ * 
+ * @return Código de status do cenário.
+ * 
+ * @retval - `0`: A árvore permaneceu válida durante o teste de estresse;
+ * @retval - `2`: Falha na alocação de memória para a estrutura da árvore (`btree_alloc`);
+ * @retval - `3`: Inconsistência de dados (`btree_check_sorted` falhou) após uma INSERÇÃO;
+ * @retval - `4`: Estrutura inválida (`valid_btree` falhou) após uma INSERÇÃO;
+ * @retval - `5`: Falha na busca (`btree_search` não encontrou a chave recém-inserida);
+ * @retval - `6`: Inconsistência de dados (`btree_check_sorted` falhou) após uma REMOÇÃO;
+ * @retval - `7`: Estrutura inválida (`valid_btree` falhou) após uma REMOÇÃO;
+ * @retval - `8`: Falha na busca (`btree_search` ainda encontrou uma chave recém-removida).
+ */
+int stress_test_btree(const int N, const int random_rounds, const unsigned int seed, unsigned long long *tested_count) {
+    int status = 0;
+
+    int *data_base = (int *) malloc(sizeof(int) * N);
+    int *data_insert = (int *) malloc(sizeof(int) * N);
+    int *data_remove = (int *) malloc(sizeof(int) * N);
+    int *expected = (int *) malloc(sizeof(int) * N);
+    int *tree_buf = (int *) malloc(sizeof(int) * N);
+
+    if (!data_base || !data_insert || !data_remove || !expected || !tree_buf) {
+        status = 1;
+        goto cleanup;
+    }
+
+    for (int i = 0; i < N; i++) {
+        data_base[i] = i + 1;
+    }
+
+    srand(seed);
+    *tested_count = 0ULL;
+
+    // --- Cenário Crescente/Decrescente ---
+    for (int ins_desc = 0; ins_desc <= 1; ins_desc++) {
+        for (int rem_desc = 0; rem_desc <= 1; rem_desc++) {
+            memcpy(data_insert, data_base, sizeof(int) * N);
+            memcpy(data_remove, data_base, sizeof(int) * N);
+
+            if (ins_desc) perm_invert(data_insert, 0, N - 1);
+            if (rem_desc) perm_invert(data_remove, 0, N - 1);
+
+            status = run_btree_scenario(data_insert, data_remove, N, expected, tree_buf, (*tested_count) + 1, false);
+
+            if (status != 0) {
+                goto cleanup;
+            }
+            (*tested_count)++;
+        }
+    }
+
+    // --- Cenário Aleatório ---
+    for (int r = 0; r < random_rounds; r++) {
+        memcpy(data_insert, data_base, sizeof(int) * N);
+        memcpy(data_remove, data_base, sizeof(int) * N);
+
+        arr_shuffle(data_insert, N);
+        arr_shuffle(data_remove, N);
+
+        status = run_btree_scenario(data_insert, data_remove, N, expected, tree_buf, (*tested_count) + 1, false);
+
+        if (status != 0) {
+            goto cleanup;
+        }
+        (*tested_count)++;
+    }
+
+cleanup:
+    free(tree_buf);
+    free(expected);
+    free(data_remove);
+    free(data_insert);
+    free(data_base);
+
+    return status;
+}
+
+/**
+ * @brief Exibe a mensagem detalhada correspondente a um código de falha das baterias de teste.
+ * 
+ * @param[in] suite_name Nome identificador da bateria que falhou.
+ * @param[in] status Código numérico de erro retornado (`1` a `8`).
+ * @param[in] passed_count Quantidade de cenários validados antes da falha.
+ */
+void print_validation_error(const char *suite_name, const int status, const unsigned long long passed_count) {
+    printf("\nErro na bateria de testes [%s]: Testes abortados prematuramente.\n", suite_name);
+    printf("(Cenários bem sucedidos antes da falha: %llu)\n", passed_count);
+    printf("Detalhamento do erro: ");
+
+    switch (status) {
+        case 1:
+            printf("Código [1]: Falha de alocação de memória (arranjos auxiliares).\n");
+            break;
+        case 2:
+            printf("Código [2]: Falha de alocação de memória (\"btree_alloc\").\n");
+            break;
+        case 3:
+            printf("Código [3]: Inconsistência nos dados (\"btree_check_sorted\" falhou) após uma inserção.\n");
+            break;
+        case 4:
+            printf("Código [4]: Estrutura inválida (\"valid_btree\" falhou) após uma inserção.\n");
+            break;
+        case 5:
+            printf("Código [5]: Falha na busca (\"btree_search\" não encontrou chave recém-inserida).\n");
+            break;
+        case 6:
+            printf("Código [6]: Inconsistência nos dados (\"btree_check_sorted\" falhou) após uma remoção.\n");
+            break;
+        case 7:
+            printf("Código [7]: Estrutura inválida (\"valid_btree\" falhou) após uma remoção.\n");
+            break;
+        case 8:
+            printf("Código [8]: Falha na busca (\"btree_search\" encontrou chave já removida).\n");
+            break;
+        default:
+            printf("Código [?]: Erro desconhecido.\n");
+            break;
+    }
+
+    printf("\n");
+}
+
 int main() {
+    // --- Bateria 1: Força Bruta (Permutações Exaustivas) ---
     int DATA_BASE[] = {1, 2, 3, 4, 5};
-    const int N = sizeof(DATA_BASE) / sizeof(int); // Tamanho do arranjo `DATA_BASE`
+    const int N_BRUTE = sizeof(DATA_BASE) / sizeof(int); // Tamanho do arranjo `DATA_BASE`
 
     // Garante que o arranjo base está na menor permutação lexicográfica possível (ordenado em ordem crescente)
-    qsort(DATA_BASE, N, sizeof(int), int_comp); 
+    qsort(DATA_BASE, N_BRUTE, sizeof(int), int_comp); 
 
     unsigned long long permutacoesTestadas = 0ULL;
 
-    printf("\nIniciando bateria de testes B-Tree (T_PARAM = %d, N = %d)...\n", T_PARAM, N);
+    printf("\n[1/2] Iniciando bateria de força bruta (T_PARAM = %d, N = %d)...\n", T_PARAM, N_BRUTE);
 
-    int status = brute_force_btree_validation(DATA_BASE, N, &permutacoesTestadas);
+    int status = brute_force_btree_validation(DATA_BASE, N_BRUTE, &permutacoesTestadas);
 
-    if (status == 0) {
-        printf("\n%llu permutações distintas de inserções e remoções foram validadas com sucesso!\n", permutacoesTestadas);
-        return EXIT_SUCCESS;
-    } else {
-        printf("\nErro: Testes abortados prematuramente.\n");
-        printf("(Número de permutações bem sucedidas antes da falha: %llu)\n", permutacoesTestadas);
-        printf("Detalhamento do erro: ");
-
-        switch (status) {
-            case 1:
-                printf("Código [1]: Falha de alocação de memória (arranjos auxiliares).\n");
-                break;
-            case 2:
-                printf("Código [2]: Falha de alocação de memória (\"btree_alloc\").\n");
-                break;
-            case 3:
-                printf("Código [3]: Inconsistência nos dados (\"btree_check_sorted\" falhou) após uma inserção.\n");
-                break;
-            case 4:
-                printf("Código [4]: Estrutura inválida (\"valid_btree\" falhou) após uma inserção.\n");
-                break;
-            case 5:
-                printf("Código [5]: Falha na busca (\"btree_search\" não encontrou chave recém-inserida).\n");
-                break;
-            case 6:
-                printf("Código [6]: Inconsistência nos dados (\"btree_check_sorted\" falhou) após uma remoção.\n");
-                break;
-            case 7:
-                printf("Código [7]: Estrutura inválida (\"valid_btree\" falhou) após uma remoção.\n");
-                break;
-            case 8:
-                printf("Código [8]: Falha na busca (\"btree_search\" encontrou chave já removida).\n");
-                break;
-            default:
-                printf("Código [?]: Erro desconhecido.\n");
-                break;
-        }
-
-        printf("\n");
+    if (status != 0) {
+        print_validation_error("Força Bruta", status, permutacoesTestadas);
         return EXIT_FAILURE;
     }
+
+    printf("OK: %llu permutações distintas validadas com sucesso!\n", permutacoesTestadas);
+
+    // --- Bateria 2: Stress Test (Árvores Profundas) ---
+    const int N_STRESS = 500;
+    const int RANDOM_ROUNDS = 20;
+    const unsigned int SEED = 42U;
+
+    unsigned long long cenariosStress = 0ULL;
+
+    printf(
+        "\n[2/2] Iniciando Stress Test (T_PARAM = %d, N = %d, %d rodadas aleatórias, seed = %u)...\n",
+        T_PARAM, N_STRESS, RANDOM_ROUNDS, SEED
+    );
+
+    status = stress_test_btree(N_STRESS, RANDOM_ROUNDS, SEED, &cenariosStress);
+
+    if (status != 0) {
+        print_validation_error("Stress Test", status, cenariosStress);
+
+        return EXIT_FAILURE;
+    }
+
+    printf("OK: %llu cenários de estresse validados com sucesso!\n\n", cenariosStress);
+
+    return EXIT_SUCCESS;
 }
