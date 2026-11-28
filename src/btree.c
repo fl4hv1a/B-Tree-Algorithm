@@ -8,6 +8,10 @@
 #define TAB_SIZE 4          // Quantos espaços devem ser utilizados para representar um "TAB" no terminal
 // #define SHOW_STEPS       // A existência dessa diretiva controla a impressão detalhada dos testes
 
+#if T_PARAM < 2
+    #error "T_PARAM deve ser maior ou igual a 2!"
+#endif
+
 typedef struct Node {
     int keys[2*T_PARAM-1]; // Arranjo de chaves presentes nesse nó
     int keys_size; // Quantas chaves existem no arranjo de chaves desse nó
@@ -279,8 +283,8 @@ void btree_insert_nonfull(Node *x, int key) {
  *             a raiz antiga como seu primeiro filho, realiza o split e insere a chave;
  *          3. Raiz não-cheia: repassa para `btree_insert_nonfull()`.
  * 
- * @param[in,out] T Ponteiro para a Árvore B onde a chave será inserida.
- * @param[in] key Chave inteira a ser inserida.
+ * @param[in,out] T Ponteiro para a Árvore B não-nula onde a chave será inserida.
+ * @param[in] key Chave inteira (não existente na árvore original) a ser inserida.
  */
 void btree_insert(BTree *T, int key) {
     // Caso 1: Árvore vazia, cria a raiz
@@ -409,7 +413,7 @@ void btree_borrow_from_prev(Node *x, int idx) {
 }
 
 /**
- * @brief Empresta uma chave do irmão direito para `x`.
+ * @brief Empresta uma chave do irmão direito para o filho em `idx`.
  * 
  * @param[in,out] x Ponteiro para o nó pai interno.
  * @param[in] idx Índice do filho que receberá a chave emprestada.
