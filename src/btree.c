@@ -26,19 +26,6 @@ typedef struct BTreeSearchResult {
 } BTreeSearchResult;
 
 /**
- * @brief Encontra o maior entre dois inteiros.
- * 
- * @param[in] a O primeiro inteiro a ser comparado.
- * @param[in] b O segundo inteiro a ser comparado.
- * 
- * @retval - `a`: se `a > b`;
- * @retval - `b`: se `a <= b`.
- */
-int max(const int a, const int b) {
-    return (a > b) ? a : b;
-}
-
-/**
  * @brief Aloca um nó na memória heap.
  * 
  * @param[in] isLeaf Valor booleano definindo se o nó será folha ou não.
@@ -62,36 +49,6 @@ Node *node_alloc(bool isLeaf) {
  */
 void node_free(Node *n) {
     free(n);
-}
-
-/**
- * @brief Encontra o nó à esquerda de uma chave em um nó de uma árvore B.
- * 
- * @param[in] x Ponteiro para o nó que se deseja encontrar o filho à esquerda.
- * 
- * @returns Ponteiro para o nó filho à esquerda da chave especificada.
- */
-Node *getLeft(Node *x, int keyIndex) {
-    if (x) {
-        x = x->childs[keyIndex];
-    }
-
-    return x;
-}
-
-/**
- * @brief Encontra o nó à direita de uma chave em um nó de uma árvore B.
- * 
- * @param[in] x Ponteiro para o nó que se deseja encontrar o filho à direita.
- * 
- * @returns Ponteiro para o nó filho à direita da chave especificada.
- */
-Node *getRight(Node *x, int keyIndex) {
-    if (x) {
-        x = x->childs[keyIndex + 1];
-    }
-
-    return x;
 }
 
 /**
@@ -635,30 +592,6 @@ void btree_delete(BTree *T, int key) {
 }
 
 /**
- * @brief Calcula recursivamente a quantidade total de chaves contidas em uma subárvore B.
- * 
- * @param[in] x Ponteiro para o nó raiz da subárvore B a ser contabilizada.
- * 
- * @return Inteiro não-negativo representando o total de chaves armazenadas na subárvore.
- */
-int btree_size(Node *x) {
-    if (!x) {
-        return 0; // Uma subárvore vazia possui 0 chaves
-    }
-
-    int total = x->keys_size; // Inicia com a quantidade de chaves do nó atual
-
-    // Soma recursivamente as chaves de todos os filhos
-    if (!x->isLeaf) {
-        for (int i = 0; i <= x->keys_size; i++) {
-            total += btree_size(x->childs[i]);
-        }
-    }
-
-    return total;
-}
-
-/**
  * @brief Imprime recursivamente (em-ordem) todas as chaves de uma subárvore B.
  * 
  * @param[in] n Ponteiro para o nó raiz da subárvore a ser impressa.
@@ -693,33 +626,6 @@ void btree_print(BTree *T) {
     }
 
     printf("]\n");
-}
-
-/**
- * @brief Percorre uma subárvore B em-ordem e armazena suas chaves em um vetor.
- * 
- * @param[in] nd Ponteiro para o nó raiz da subárvore a ser percorrida.
- * @param[out] arr Ponteiro para um vetor (já alocado) onde as chaves serão armazenadas.
- * @param[in,out] index Ponteiro para a variável inteira que controla a posição atual no vetor.
- *                      Deve apontar para um valor inicial de `0` na primeira chamada.
- */
-void btree_store(Node *nd, int *arr, int *index) {
-    if (!nd) {
-        return;
-    }
-
-    // Percurso em-ordem: intercala cada filho `childs[i]` com a chave `keys[i]`
-    for (int i = 0; i < nd->keys_size; i++) {
-        if (!nd->isLeaf) {
-            btree_store(nd->childs[i], arr, index);
-        }
-        arr[(*index)++] = nd->keys[i];
-    }
-
-    // Por fim, percorre o último filho à direita da última chave
-    if (!nd->isLeaf) {
-        btree_store(nd->childs[nd->keys_size], arr, index);
-    }
 }
 
 /**
@@ -1046,43 +952,6 @@ bool btree_check_sorted(const Node *nd, const int *const sorted_data, const int 
     }
 
     return true;
-}
-
-/**
- * @brief Verifica se uma subárvore B possui exatamente as mesmas chaves (em-ordem)
- *        de um vetor de referência arbitrário (não necessariamente ordenado).
- * 
- * @param[in] nd Ponteiro para o nó raiz da subárvore B a ser verificada.
- * @param[in] data Ponteiro para o vetor contendo as chaves de referência.
- * @param[in] N Quantidade de elementos contidos em `data`.
- * 
- * @return Resultado da validação dos dados.
- * 
- * @retval - `true`: se a subárvore contiver exatamente as mesmas chaves em-ordem do vetor;
- * @retval - `false`: caso haja divergência de tamanho, chaves ou falha de alocação.
- */
-bool btree_check(const Node *nd, const int *const data, const int N) {
-    if (N == 0) {
-        return (nd == NULL);
-    }
-
-    int *sorted_copy = (int *) malloc(sizeof(int) * N);
-    int *scratch_buf = (int *) malloc(sizeof(int) * N);
-    if (!sorted_copy || !scratch_buf) {
-        free(sorted_copy);
-        free(scratch_buf);
-        return false;
-    }
-
-    memcpy(sorted_copy, data, sizeof(int) * N);
-    qsort(sorted_copy, N, sizeof(int), int_comp);
-
-    bool match = btree_check_sorted(nd, sorted_copy, N, scratch_buf);
-
-    free(scratch_buf);
-    free(sorted_copy);
-
-    return match;
 }
 
 /**
