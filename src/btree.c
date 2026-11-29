@@ -5,256 +5,403 @@
 #include <assert.h>
 
 #define T_PARAM 2 // O parâmetro `T` da árvore B (define o máximo e mínimo de chaves em um nó e deve ser >= 2)
+
 #define TAB_SIZE 4          // Quantos espaços devem ser utilizados para representar um "TAB" no terminal
+
 // #define SHOW_STEPS       // A existência dessa diretiva controla a impressão detalhada dos testes
 
+// Nome do arquivo onde os nós serão salvos no disco
+#define BTREE_FILENAME "btree.data"
+
+// Referência para um nó nulo no disco
+#define DISK_NULL (-1L)
+
+#if T_PARAM < 2
+    #error "T_PARAM deve ser maior ou igual a 2!"
+#endif
+
+// Serve como um "ponteiro" para nós salvos no disco
+typedef long DiskOffset;
+
+typedef struct BTreeHeader {
+    int t_param;               // Grau mínimo `T_PARAM` gravado no arquivo
+    DiskOffset root_offset;    // Offset da raiz em `BTREE_FILENAME` (ou `DISK_NULL` se vazia)
+    DiskOffset free_list_head; // Cabeça da lista encadeada de blocos livres no arquivo (ou `DISK_NULL`)
+} BTreeHeader;
+
 typedef struct Node {
-    int keys[2*T_PARAM-1]; // Arranjo de chaves presentes nesse nó
-    int keys_size; // Quantas chaves existem no arranjo de chaves desse nó
-    struct Node *parent; // Ponteiro para o nó pai desse nó
-    struct Node *childs[2*T_PARAM]; // Arranjo de ponteiros para os filhos desse nó
-    bool isLeaf; // Rastreia se esse nó é uma folha
+    DiskOffset self_offset;        // Deslocamento (em bytes) deste nó no arquivo em disco
+    int keys[2*T_PARAM-1];         // Arranjo de chaves presentes nesse nó
+    int keys_size;                 // Quantas chaves existem no arranjo de chaves desse nó
+    DiskOffset parent;             // Offset do nó pai desse nó (ou `DISK_NULL`)
+    DiskOffset childs[2*T_PARAM];  // Arranjo de offsets para os filhos desse nó
+    bool isLeaf;                   // Rastreia se esse nó é uma folha
 } Node;
 
 typedef struct BTree {
-    Node *root; // Raíz da árvore
+    FILE *fp;                       // Ponteiro para o arquivo binário em disco
+    BTreeHeader header;             // Cabeçalho em sincronia com o byte 0 do arquivo
+    unsigned long long disk_reads;  // Contador de operações `disk_read`
+    unsigned long long disk_writes; // Contador de operações `disk_write`
 } BTree;
 
 typedef struct BTreeSearchResult {
-    Node *node; // Ponteiro para o nó onde a chave foi encontrada (ou `NULL`)
-    int index;  // Índice da chave no arranjo de chaves do nó (ou `-1`, se não encontrada)
+    DiskOffset node_offset; // Offset do nó onde a chave foi encontrada (ou `DISK_NULL`)
+    int index;              // Índice da chave no arranjo de chaves do nó (ou `-1`, se não encontrada)
 } BTreeSearchResult;
 
 /**
- * @brief Encontra o maior entre dois inteiros.
+ * @brief Grava o cabeçalho (`BTreeHeader`) da Árvore B no início do arquivo em disco.
  * 
- * @param[in] a O primeiro inteiro a ser comparado.
- * @param[in] b O segundo inteiro a ser comparado.
+ * @details Posiciona o cursor no byte `0` (`SEEK_SET`) de `T->fp` e persiste o estado atual
+ *          de `T->header` (`t_param`, `root_offset` e `free_list_head`) em `BTREE_FILENAME`.
  * 
- * @retval - `a`: se `a > b`;
- * @retval - `b`: se `a <= b`.
+ * @param[in,out] T Ponteiro não-nulo para a Árvore B com arquivo aberto em `T->fp`.
  */
-int max(const int a, const int b) {
-    return (a > b) ? a : b;
+void disk_header_write(BTree *T) {
+    assert(T && T->fp);
+    int seek_ok = fseek(T->fp, 0L, SEEK_SET);
+    assert(seek_ok == 0);
+    size_t written = fwrite(&T->header, sizeof(BTreeHeader), 1, T->fp);
+    assert(written == 1);
 }
 
 /**
- * @brief Aloca um nó na memória heap.
+ * @brief Lê o cabeçalho (`BTreeHeader`) da Árvore B a partir do início do arquivo em disco.
  * 
- * @param[in] isLeaf Valor booleano definindo se o nó será folha ou não.
+ * @details Posiciona o cursor no byte `0` (`SEEK_SET`) de `T->fp` e carrega os metadados
+ *          gravados no arquivo para `T->header`.
  * 
- * @return Ponteiro para o nó alocado, ou NULL em caso de falha na alocação.
+ * @param[in,out] T Ponteiro não-nulo para a Árvore B onde `T->header` será preenchido.
  */
-Node *node_alloc(bool isLeaf) {
-    Node *n = (Node *) calloc(1, sizeof(Node));
+void disk_header_read(BTree *T) {
+    assert(T && T->fp);
+    int seek_ok = fseek(T->fp, 0L, SEEK_SET);
+    assert(seek_ok == 0);
+    size_t read_ok = fread(&T->header, sizeof(BTreeHeader), 1, T->fp);
+    assert(read_ok == 1);
+}
 
-    if (n) {
-        n->isLeaf = isLeaf;
+/**
+ * @brief Carrega um nó da Árvore B do arquivo em disco para a memória RAM.
+ * 
+ * @details Posiciona o cursor em `offset`, lê exatamente `sizeof(Node)` bytes
+ *          para `out_node` e incrementa o contador `T->disk_reads`.
+ * 
+ * @param[in,out] T Ponteiro não-nulo para a Árvore B com arquivo aberto em `T->fp`.
+ * @param[in] offset Deslocamento em bytes do nó no arquivo (deve ser diferente de `DISK_NULL`).
+ * @param[out] out_node Ponteiro para a estrutura `Node` em RAM onde os dados lidos serão gravados.
+ */
+void disk_read(BTree *T, DiskOffset offset, Node *out_node) {
+    assert(T && T->fp && out_node && offset != DISK_NULL);
+    int seek_ok = fseek(T->fp, offset, SEEK_SET);
+    assert(seek_ok == 0);
+    size_t read_ok = fread(out_node, sizeof(Node), 1, T->fp);
+    assert(read_ok == 1);
+    T->disk_reads++;
+}
+
+/**
+ * @brief Persiste um nó da Árvore B da memória RAM para o arquivo em disco.
+ * 
+ * @details Posiciona o cursor em `node->self_offset`, grava `sizeof(Node)` bytes
+ *          no arquivo e incrementa o contador `T->disk_writes`.
+ * 
+ * @param[in,out] T Ponteiro não-nulo para a Árvore B com arquivo aberto em `T->fp`.
+ * @param[in] node Ponteiro constante para o nó a ser salvo (com `self_offset != DISK_NULL`).
+ */
+void disk_write(BTree *T, const Node *node) {
+    assert(T && T->fp && node && node->self_offset != DISK_NULL);
+    int seek_ok = fseek(T->fp, node->self_offset, SEEK_SET);
+    assert(seek_ok == 0);
+    size_t written = fwrite(node, sizeof(Node), 1, T->fp);
+    assert(written == 1);
+    T->disk_writes++;
+}
+
+/**
+ * @brief Aloca um novo bloco de nó no arquivo em disco e o inicializa em RAM.
+ * 
+ * @details Reutiliza o primeiro bloco disponível da free-list (`T->header.free_list_head`),
+ *          ou expande o arquivo em `SEEK_END` caso a free-list esteja vazia. Inicializa todos
+ *          os campos do nó (zerando padding com `memset`, definindo `self_offset`, `isLeaf`,
+ *          `parent = DISK_NULL` e todos os `childs[i] = DISK_NULL`) e grava o bloco no disco
+ *          imediatamente para reservar fisicamente o espaço no arquivo.
+ * 
+ * @param[in,out] T Ponteiro não-nulo para a Árvore B com arquivo aberto em `T->fp`.
+ * @param[in] isLeaf Valor booleano definindo se o novo nó nasce como folha ou nó interno.
+ * @param[out] out_node Ponteiro para a estrutura `Node` em RAM que receberá o nó recém-alocado.
+ */
+void disk_alloc_node(BTree *T, bool isLeaf, Node *out_node) {
+    assert(T && T->fp && out_node);
+    DiskOffset new_offset;
+
+    if (T->header.free_list_head != DISK_NULL) {
+        // Reutiliza o primeiro bloco livre da free-list
+        new_offset = T->header.free_list_head;
+        Node free_slot;
+        disk_read(T, new_offset, &free_slot);
+        T->header.free_list_head = free_slot.parent; // `parent` guarda o próximo da free-list
+        disk_header_write(T);
+    } else {
+        // Aloca um novo bloco no final do arquivo
+        int seek_ok = fseek(T->fp, 0L, SEEK_END);
+        assert(seek_ok == 0);
+        new_offset = ftell(T->fp);
+        assert(new_offset >= (long)sizeof(BTreeHeader));
     }
 
-    return n;
-}
+    // Zera a struct inteira
+    memset(out_node, 0, sizeof(Node));
+    
+    out_node->self_offset = new_offset;
+    out_node->isLeaf = isLeaf;
+    out_node->keys_size = 0;
+    out_node->parent = DISK_NULL;
 
-/**
- * @brief Desaloca um nó previamente alocado com node_alloc().
- * 
- * @param[in] n Ponteiro para o nó a ser desalocado.
- */
-void node_free(Node *n) {
-    free(n);
-}
-
-/**
- * @brief Encontra o nó à esquerda de uma chave em um nó de uma árvore B.
- * 
- * @param[in] x Ponteiro para o nó que se deseja encontrar o filho à esquerda.
- * 
- * @returns Ponteiro para o nó filho à esquerda da chave especificada.
- */
-Node *getLeft(Node *x, int keyIndex) {
-    if (x) {
-        x = x->childs[keyIndex];
+    for (int i = 0; i < 2 * T_PARAM; i++) {
+        out_node->childs[i] = DISK_NULL;
     }
 
-    return x;
+    // Escreve no disco para reservar fisicamente o espaço no arquivo
+    disk_write(T, out_node);
 }
 
 /**
- * @brief Encontra o nó à direita de uma chave em um nó de uma árvore B.
+ * @brief Libera um bloco de nó no arquivo em disco, devolvendo-o para a free-list.
  * 
- * @param[in] x Ponteiro para o nó que se deseja encontrar o filho à direita.
+ * @details Sobrescreve o bloco em `offset` encadeando-o na cabeça da lista de blocos livres
+ *          (armazenando o antigo `free_list_head` no campo `parent`), atualiza
+ *          `T->header.free_list_head = offset` e persiste o cabeçalho no disco.
  * 
- * @returns Ponteiro para o nó filho à direita da chave especificada.
+ * @param[in,out] T Ponteiro não-nulo para a Árvore B com arquivo aberto em `T->fp`.
+ * @param[in] offset Deslocamento em bytes do nó a ser liberado (deve ser diferente de `DISK_NULL`).
  */
-Node *getRight(Node *x, int keyIndex) {
-    if (x) {
-        x = x->childs[keyIndex + 1];
+void disk_free_node(BTree *T, DiskOffset offset) {
+    assert(T && T->fp && offset != DISK_NULL);
+
+    Node dead_node;
+    memset(&dead_node, 0, sizeof(Node));
+    dead_node.self_offset = offset;
+    dead_node.parent = T->header.free_list_head; // Encadeia na cabeça da free-list
+    disk_write(T, &dead_node);
+
+    T->header.free_list_head = offset;
+    disk_header_write(T);
+}
+
+/**
+ * @brief Cria uma nova Árvore B vazia persistida em arquivo binário no disco.
+ * 
+ * @details Aloca a estrutura `BTree`, cria/trunca `filename` em modo `"w+b"`,
+ *          inicializa o cabeçalho com `T_PARAM`, `root_offset = DISK_NULL` e
+ *          `free_list_head = DISK_NULL`, e grava o cabeçalho no byte `0`.
+ * 
+ * @param[in] filename Caminho do arquivo binário em disco.
+ * 
+ * @return Ponteiro para a Árvore B criada, ou `NULL` em caso de falha.
+ */
+BTree *btree_create(const char *filename) {
+    BTree *T = (BTree *) calloc(1, sizeof(BTree));
+    if (!T) {
+        return NULL;
     }
 
-    return x;
+    T->fp = fopen(filename, "w+b");
+    if (!T->fp) {
+        free(T);
+        return NULL;
+    }
+
+    T->header.t_param = T_PARAM;
+    T->header.root_offset = DISK_NULL;
+    T->header.free_list_head = DISK_NULL;
+    disk_header_write(T);
+
+    return T;
+}
+
+/**
+ * @brief Abre uma Árvore B previamente gravada em arquivo binário no disco.
+ * 
+ * @details Aloca a estrutura `BTree`, abre `filename` em modo `"r+b"`,
+ *          carrega o cabeçalho gravado no byte `0` e valida `t_param == T_PARAM`.
+ * 
+ * @param[in] filename Caminho do arquivo binário em disco.
+ * 
+ * @return Ponteiro para a Árvore B aberta, ou `NULL` em caso de falha.
+ */
+BTree *btree_open(const char *filename) {
+    BTree *T = (BTree *) calloc(1, sizeof(BTree));
+    if (!T) {
+        return NULL;
+    }
+
+    T->fp = fopen(filename, "r+b");
+    if (!T->fp) {
+        free(T);
+        return NULL;
+    }
+
+    disk_header_read(T);
+    assert(T->header.t_param == T_PARAM);
+
+    return T;
+}
+
+/**
+ * @brief Persiste o cabeçalho, fecha o arquivo em disco e desaloca a estrutura `BTree` em RAM.
+ * 
+ * @param[in] T Ponteiro para a Árvore B a ser fechada.
+ */
+void btree_close(BTree *T) {
+    if (!T) {
+        return;
+    }
+
+    if (T->fp) {
+        disk_header_write(T);
+        fclose(T->fp);
+    }
+
+    free(T);
 }
 
 /**
  * @brief Busca e retorna a menor chave contida em uma subárvore B.
  * 
- * @param[in] x Ponteiro não-nulo para o nó raiz da subárvore alvo.
+ * @param[in,out] T Ponteiro para a Árvore B em disco.
+ * @param[in] x_off Offset do nó raiz da subárvore alvo (diferente de `DISK_NULL`).
  * 
  * @returns A menor chave inteira encontrada na subárvore.
  */
-int btree_minimum(Node *x) {
+int btree_minimum(BTree *T, DiskOffset x_off) {
+    Node x;
+    disk_read(T, x_off, &x);
+
     // Desce sempre pelo filho mais à esquerda até alcançar uma folha
-    while (!x->isLeaf) {
-        x = x->childs[0];
+    while (!x.isLeaf) {
+        disk_read(T, x.childs[0], &x);
     }
 
-    return x->keys[0]; // Retorna a primeira chave do nó (a menor)
+    return x.keys[0]; // Retorna a primeira chave do nó (a menor)
 }
 
 /**
  * @brief Busca e retorna a maior chave contida em uma subárvore B.
  * 
- * @param[in] x Ponteiro não-nulo para o nó raiz da subárvore alvo.
+ * @param[in,out] T Ponteiro para a Árvore B em disco.
+ * @param[in] x_off Offset do nó raiz da subárvore alvo (diferente de `DISK_NULL`).
  * 
  * @returns A maior chave inteira encontrada na subárvore.
  */
-int btree_maximum(Node *x) {
+int btree_maximum(BTree *T, DiskOffset x_off) {
+    Node x;
+    disk_read(T, x_off, &x);
+
     // Desce sempre pelo filho mais à direita até alcançar uma folha
-    while (!x->isLeaf) {
-        x = x->childs[x->keys_size];
+    while (!x.isLeaf) {
+        disk_read(T, x.childs[x.keys_size], &x);
     }
 
-    return x->keys[x->keys_size - 1]; // Retorna a última chave do nó (a maior)
-}
-
-/**
- * @brief Aloca uma Árvore B vazia na memória heap.
- * 
- * @return Ponteiro para a Árvore B alocada, ou `NULL` em caso de falha.
- */
-BTree *btree_alloc() {
-    return (BTree *) calloc(1, sizeof(BTree));
-}
-
-/**
- * @brief Desaloca recursivamente (em pós-ordem) uma subárvore B composta por nós
- *        previamente alocados com `node_alloc()`.
- * 
- * @param[in] n Ponteiro para o nó raiz da subárvore a ser desalocada.
- */
-void btree_freeRec(Node *n) {
-    if (!n) {
-        return;
-    }
-
-    // Se não for folha, desaloca primeiro todos os `keys_size + 1` filhos
-    if (!n->isLeaf) {
-        for (int i = 0; i <= n->keys_size; i++) {
-            btree_freeRec(n->childs[i]);
-        }
-    }
-
-    node_free(n);
-}
-
-/**
- * @brief Desaloca uma Árvore B (e todos os seus nós) previamente alocada com `btree_alloc()`.
- * 
- * @param[in] T Ponteiro para a Árvore B a ser desalocada.
- */
-void btree_free(BTree *T) {
-    if (!T) {
-        return;
-    }
-
-    btree_freeRec(T->root); // Desaloca recursivamente todos os nós
-    free(T);                // Desaloca a estrutura principal da árvore
+    return x.keys[x.keys_size - 1]; // Retorna a última chave do nó (a maior)
 }
 
 /**
  * @brief Busca por uma chave em uma subárvore B.
  * 
- * @param[in] x Ponteiro para o nó raiz da subárvore onde a busca será realizada.
+ * @param[in,out] T Ponteiro para a Árvore B em disco.
+ * @param[in] x_off Offset do nó raiz da subárvore onde a busca será realizada.
  * @param[in] key Chave a ser buscada.
  * 
- * @return Estrutura `BTreeSearchResult` contendo `{nó, índice}` se encontrada,
- *         ou `{NULL, -1}` caso contrário.
+ * @return Estrutura `BTreeSearchResult` contendo `{offset_do_nó, índice}` se encontrada,
+ *         ou `{DISK_NULL, -1}` caso contrário.
  */
-BTreeSearchResult btree_search(Node *x, int key) {
-    while (x) {
+BTreeSearchResult btree_search(BTree *T, DiskOffset x_off, int key) {
+    while (x_off != DISK_NULL) {
+        Node x;
+        disk_read(T, x_off, &x);
+
         int i = 0;
 
         // Encontra a primeira chave em `x` que seja >= `key`
-        while (i < x->keys_size && key > x->keys[i]) {
+        while (i < x.keys_size && key > x.keys[i]) {
             i++;
         }
 
         // Verifica se encontrou a chave exatamente na posição `i`
-        if (i < x->keys_size && key == x->keys[i]) {
-            return (BTreeSearchResult){ x, i };
+        if (i < x.keys_size && key == x.keys[i]) {
+            return (BTreeSearchResult){ x.self_offset, i };
         }
 
         // Se chegou em uma folha e não encontrou, a chave não está na árvore
-        if (x->isLeaf) {
-            return (BTreeSearchResult){ NULL, -1 };
+        if (x.isLeaf) {
+            return (BTreeSearchResult){ DISK_NULL, -1 };
         }
 
         // Desce para o filho correspondente ao intervalo da chave
-        x = x->childs[i];
+        x_off = x.childs[i];
     }
 
-    return (BTreeSearchResult){ NULL, -1 };
+    return (BTreeSearchResult){ DISK_NULL, -1 };
 }
 
 /**
  * @brief Divide um filho cheio de um nó interno de uma Árvore B em dois nós.
  * 
  * @details Recebe um nó interno não-cheio `x` e o índice `i` de um filho `y = x->childs[i]`
- *          que está cheio (`2 * T_PARAM - 1` chaves). Aloca um novo nó `z` para receber a
+ *          que está cheio (`2 * T_PARAM - 1` chaves). Aloca um novo nó `z` no disco para receber a
  *          metade superior das chaves (e filhos, se `y` não for folha), promove a chave
  *          mediana de `y` para a posição `i` de `x` e encaixa `z` como filho `i + 1` de `x`.
- *          Mantém a integridade dos ponteiros `parent` em todos os nós afetados.
+ *          Mantém a integridade dos offsets `parent` em todos os nós afetados e persiste
+ *          `y`, `z` e `x` no disco.
  * 
- * @param[in,out] x Ponteiro para o nó pai (não-cheio) onde a chave mediana será inserida.
+ * @param[in,out] T Ponteiro para a Árvore B em disco.
+ * @param[in,out] x Ponteiro para o nó pai em RAM (não-cheio) onde a chave mediana será inserida.
  * @param[in] i Índice do filho cheio em `x->childs` que será dividido.
  */
-void btree_split_child(Node *x, int i) {
-    Node *y = x->childs[i]; // Filho cheio que será dividido
-    Node *z = node_alloc(y->isLeaf); // Novo nó que receberá a metade direita de `y`
-    
-    assert(z != NULL); // Verifica falhas de alocação de memória
+void btree_split_child(BTree *T, Node *x, int i) {
+    Node y;
+    disk_read(T, x->childs[i], &y); // Filho cheio que será dividido
 
-    z->parent = x; // O novo nó `z` também é filho de `x`
-    z->keys_size = T_PARAM - 1; // `z` receberá `T_PARAM - 1` chaves
+    Node z;
+    disk_alloc_node(T, y.isLeaf, &z); // Novo nó no disco que receberá a metade direita de `y`
+
+    z.parent = x->self_offset;  // O novo nó `z` também é filho de `x`
+    z.keys_size = T_PARAM - 1;  // `z` receberá `T_PARAM - 1` chaves
 
     // Copia as `T_PARAM - 1` maiores chaves de `y` para `z`
     // (índices `T_PARAM` até `2 * T_PARAM - 2` de `y`)
     for (int j = 0; j < T_PARAM - 1; j++) {
-        z->keys[j] = y->keys[j + T_PARAM];
+        z.keys[j] = y.keys[j + T_PARAM];
     }
 
     // Se `y` não for folha, transfere também os `T_PARAM` últimos filhos de `y` para `z`
-    if (!y->isLeaf) {
+    if (!y.isLeaf) {
         for (int j = 0; j < T_PARAM; j++) {
-            z->childs[j] = y->childs[j + T_PARAM];
-            
-            if (z->childs[j]) {
-                z->childs[j]->parent = z; // Atualiza o pai do filho transferido
+            z.childs[j] = y.childs[j + T_PARAM];
+
+            if (z.childs[j] != DISK_NULL) {
+                Node moved;
+                disk_read(T, z.childs[j], &moved);
+                moved.parent = z.self_offset; // Atualiza o pai do filho transferido
+                disk_write(T, &moved);
             }
-            
-            y->childs[j + T_PARAM] = NULL; // Limpa a referência antiga em `y`
+
+            y.childs[j + T_PARAM] = DISK_NULL; // Limpa a referência antiga em `y`
         }
     }
 
     // Reduz o tamanho de `y` para manter apenas as `T_PARAM - 1` menores chaves
-    // (a chave mediana fica em `y->keys[T_PARAM - 1]`)
-    y->keys_size = T_PARAM - 1;
+    // (a chave mediana fica em `y.keys[T_PARAM - 1]`)
+    y.keys_size = T_PARAM - 1;
 
     // Desloca os filhos de `x` à direita de `i` uma posição para abrir espaço para `z`
     for (int j = x->keys_size; j >= i + 1; j--) {
         x->childs[j + 1] = x->childs[j];
     }
 
-    x->childs[i + 1] = z;
+    x->childs[i + 1] = z.self_offset;
 
     // Desloca as chaves de `x` a partir de `i` uma posição à direita para receber a mediana
     for (int j = x->keys_size - 1; j >= i; j--) {
@@ -262,22 +409,28 @@ void btree_split_child(Node *x, int i) {
     }
 
     // Promove a chave mediana de `y` para `x` e atualiza a contagem de chaves de `x`
-    x->keys[i] = y->keys[T_PARAM - 1];
+    x->keys[i] = y.keys[T_PARAM - 1];
     x->keys_size++;
+
+    // Persiste os três nós modificados no disco
+    disk_write(T, &y);
+    disk_write(T, &z);
+    disk_write(T, x);
 }
 
 /**
  * @brief Insere uma chave em uma subárvore B cuja raiz `x` não esteja cheia.
  * 
- * @details Se `x` for folha, desloca as chaves maiores para a direita e insere `key` em
- *          ordem crescente. Caso contrário, localiza o filho apropriado para descer; se esse
- *          filho estiver cheio, invoca `btree_split_child()` preventivamente e reavalia em
- *          qual dos dois novos filhos deve prosseguir recursivamente.
+ * @details Se `x` for folha, desloca as chaves maiores para a direita, insere `key` em
+ *          ordem crescente e persiste `x` no disco. Caso contrário, localiza o filho apropriado
+ *          para descer; se esse filho estiver cheio, invoca `btree_split_child()` preventivamente,
+ *          reavalia em qual dos dois novos filhos deve prosseguir e relê o filho escolhido do disco.
  * 
- * @param[in,out] x Ponteiro para o nó raiz (não-cheio) da subárvore alvo.
+ * @param[in,out] T Ponteiro para a Árvore B em disco.
+ * @param[in,out] x Ponteiro para o nó raiz em RAM (não-cheio) da subárvore alvo.
  * @param[in] key Chave inteira a ser inserida.
  */
-void btree_insert_nonfull(Node *x, int key) {
+void btree_insert_nonfull(BTree *T, Node *x, int key) {
     int i = x->keys_size - 1; // Começa pela última chave válida de `x`
 
     if (x->isLeaf) {
@@ -287,9 +440,10 @@ void btree_insert_nonfull(Node *x, int key) {
             i--;
         }
 
-        // Insere `key` na posição ordenada e incrementa a contagem de chaves
+        // Insere `key` na posição ordenada, incrementa a contagem de chaves e grava no disco
         x->keys[i + 1] = key;
         x->keys_size++;
+        disk_write(T, x);
     } else {
         // Encontra o índice do filho onde `key` deve ser inserida
         while (i >= 0 && key < x->keys[i]) {
@@ -297,19 +451,25 @@ void btree_insert_nonfull(Node *x, int key) {
         }
         i++; // `i` agora aponta para o filho `x->childs[i]`
 
+        Node child;
+        disk_read(T, x->childs[i], &child);
+
         // Se o filho escolhido estiver cheio, divide-o antes de descer
-        if (x->childs[i]->keys_size == 2 * T_PARAM - 1) {
-            btree_split_child(x, i);
+        if (child.keys_size == 2 * T_PARAM - 1) {
+            btree_split_child(T, x, i);
 
             // A chave mediana subiu para `x->keys[i]`.
             // Se `key` for maior que essa mediana, devemos descer pelo novo filho à direita (`i + 1`)
             if (key > x->keys[i]) {
                 i++;
             }
+
+            // Relê o filho escolhido do disco, pois o split modificou o filho esquerdo e criou o direito
+            disk_read(T, x->childs[i], &child);
         }
 
         // Desce recursivamente para o filho não-cheio
-        btree_insert_nonfull(x->childs[i], key);
+        btree_insert_nonfull(T, &child, key);
     }
 }
 
@@ -317,179 +477,212 @@ void btree_insert_nonfull(Node *x, int key) {
  * @brief Insere uma nova chave em uma Árvore B mantendo todas as suas propriedades.
  * 
  * @details Trata três cenários:
- *          1. Árvore vazia: aloca uma raiz folha e insere a chave;
+ *          1. Árvore vazia: aloca uma raiz folha no disco, insere a chave e atualiza o cabeçalho;
  *          2. Raiz cheia (`2 * T_PARAM - 1` chaves): aloca uma nova raiz interna, vincula
- *             a raiz antiga como seu primeiro filho, realiza o split e insere a chave;
+ *             a raiz antiga como seu primeiro filho, persiste a nova estrutura, realiza o split e insere;
  *          3. Raiz não-cheia: repassa para `btree_insert_nonfull()`.
  * 
- * @param[in,out] T Ponteiro para a Árvore B onde a chave será inserida.
- * @param[in] key Chave inteira a ser inserida.
+ * @param[in,out] T Ponteiro para a Árvore B não-nula onde a chave será inserida.
+ * @param[in] key Chave inteira (não existente na árvore original) a ser inserida.
  */
 void btree_insert(BTree *T, int key) {
-    // Caso 1: Árvore vazia, cria a raiz
-    if (!T->root) {
-        Node *r = node_alloc(true);
+    // Caso 1: Árvore vazia, cria a raiz no disco
+    if (T->header.root_offset == DISK_NULL) {
+        Node r;
+        disk_alloc_node(T, true, &r);
 
-        assert(r != NULL); // Verifica se houve falha de alocação de memória
+        r.keys[0] = key;
+        r.keys_size = 1;
+        disk_write(T, &r);
 
-        r->keys[0] = key;
-        r->keys_size = 1;
-
-        T->root = r;
+        T->header.root_offset = r.self_offset;
+        disk_header_write(T);
 
         return;
     }
 
-    Node *r = T->root;
+    Node r;
+    disk_read(T, T->header.root_offset, &r);
 
     // Caso 2: A raiz está cheia, a árvore precisa crescer um nível para cima
-    if (r->keys_size == 2 * T_PARAM - 1) {
-        Node *s = node_alloc(false); // a nova raiz é um nó interno
+    if (r.keys_size == 2 * T_PARAM - 1) {
+        Node s;
+        disk_alloc_node(T, false, &s); // A nova raiz é um nó interno
 
-        assert(s != NULL);
+        T->header.root_offset = s.self_offset; // `s` vira a nova raiz da árvore
+        s.childs[0] = r.self_offset;           // A raiz antiga vira o filho 0 de `s`
+        r.parent = s.self_offset;              // Atualiza o offset pai da raiz antiga
 
-        T->root = s;                 // `s` vira a nova raiz da árvore
-        s->childs[0] = r;            // A raiz antiga vira o filho 0 de `s`
-        r->parent = s;               // Atualiza o ponteiro pai da raiz antiga
+        disk_write(T, &r);
+        disk_write(T, &s);
+        disk_header_write(T);
 
-        btree_split_child(s, 0);     // Divide a raíz antiga em dois filhos de `s`
-        btree_insert_nonfull(s, key); // Insere `key` a partir da nova raiz não-cheia
+        btree_split_child(T, &s, 0);     // Divide a raiz antiga em dois filhos de `s`
+        btree_insert_nonfull(T, &s, key); // Insere `key` a partir da nova raiz não-cheia
     } else {
         // Caso 3: A raiz não está cheia, insere diretamente descendo a partir dela
-        btree_insert_nonfull(r, key);
+        btree_insert_nonfull(T, &r, key);
     }
 }
 
 /**
  * @brief Funde dois filhos adjacentes de um nó interno de uma Árvore B.
  * 
- * @param[in,out] x Ponteiro para o nó pai interno onde ocorrerá a fusão.
+ * @param[in,out] T Ponteiro para a Árvore B em disco.
+ * @param[in,out] x Ponteiro para o nó pai interno em RAM onde ocorrerá a fusão.
  * @param[in] idx Índice da chave separadora em `x->keys` (funde `childs[idx]` com `childs[idx + 1]`).
  */
-void btree_merge(Node *x, int idx) {
-    Node *child = x->childs[idx]; // Filho à esquerda da chave separadora
-    Node *sibling = x->childs[idx + 1]; // Filho à direita da chave separadora
-    const int base = child->keys_size; // Em chamadas padrão, `base == T_PARAM - 1`
+void btree_merge(BTree *T, Node *x, int idx) {
+    Node child;
+    Node sibling;
+    disk_read(T, x->childs[idx], &child);       // Filho à esquerda da chave separadora
+    disk_read(T, x->childs[idx + 1], &sibling); // Filho à direita da chave separadora
+    const int base = child.keys_size;           // Em chamadas padrão, `base == T_PARAM - 1`
 
     // Desce a chave separadora de `x` para o final de `child`
-    child->keys[base] = x->keys[idx];
+    child.keys[base] = x->keys[idx];
 
     // Copia todas as chaves de `sibling` para `child` logo após a chave separadora
-    for (int i = 0; i < sibling->keys_size; i++) {
-        child->keys[base + 1 + i] = sibling->keys[i];
+    for (int i = 0; i < sibling.keys_size; i++) {
+        child.keys[base + 1 + i] = sibling.keys[i];
     }
 
     // Se não forem folhas, transfere também todos os filhos de `sibling` para `child`
-    if (!child->isLeaf) {
-        for (int i = 0; i <= sibling->keys_size; i++) {
-            child->childs[base + 1 + i] = sibling->childs[i];
-            if (child->childs[base + 1 + i]) {
-                child->childs[base + 1 + i]->parent = child; // Atualiza o pai do filho transferido
+    if (!child.isLeaf) {
+        for (int i = 0; i <= sibling.keys_size; i++) {
+            child.childs[base + 1 + i] = sibling.childs[i];
+            if (child.childs[base + 1 + i] != DISK_NULL) {
+                Node moved;
+                disk_read(T, child.childs[base + 1 + i], &moved);
+                moved.parent = child.self_offset; // Atualiza o pai do filho transferido
+                disk_write(T, &moved);
             }
         }
     }
 
     // Atualiza a quantidade total de chaves em `child`
-    child->keys_size += sibling->keys_size + 1; // `+1`, pois a chave separadora foi inserida junto
+    child.keys_size += sibling.keys_size + 1; // `+1`, pois a chave separadora foi inserida junto
 
     // Desloca as chaves restantes de `x` uma posição à esquerda para cobrir `idx`
     for (int i = idx + 1; i < x->keys_size; i++) {
         x->keys[i - 1] = x->keys[i];
     }
 
-    // Desloca os ponteiros de filhos de `x` à direita de `sibling` uma posição à esquerda
+    // Desloca os offsets de filhos de `x` à direita de `sibling` uma posição à esquerda
     for (int i = idx + 2; i <= x->keys_size; i++) {
         x->childs[i - 1] = x->childs[i];
     }
 
     // Limpa a última posição de filho que ficou ociosa e decrementa o tamanho de `x`
-    x->childs[x->keys_size] = NULL;
+    x->childs[x->keys_size] = DISK_NULL;
     x->keys_size--;
 
-    // Desaloca o nó `sibling`, que já teve todo o seu conteúdo transferido para `child`
-    node_free(sibling);
+    // Persiste `child` e `x` no disco e devolve o bloco de `sibling` para a free-list
+    disk_write(T, &child);
+    disk_write(T, x);
+    disk_free_node(T, sibling.self_offset);
 }
 
 /**
  * @brief Empresta uma chave do irmão esquerdo para o filho em `idx`.
  * 
- * @param[in,out] x Ponteiro para o nó pai interno.
+ * @param[in,out] T Ponteiro para a Árvore B em disco.
+ * @param[in,out] x Ponteiro para o nó pai interno em RAM.
  * @param[in] idx Índice do filho que receberá a chave emprestada.
  */
-void btree_borrow_from_prev(Node *x, int idx) {
-    Node *child = x->childs[idx];
-    Node *sibling = x->childs[idx - 1];
+void btree_borrow_from_prev(BTree *T, Node *x, int idx) {
+    Node child;
+    Node sibling;
+    disk_read(T, x->childs[idx], &child);
+    disk_read(T, x->childs[idx - 1], &sibling);
 
-    // Abre espaço na posição 0 de `child->keys` deslocando suas chaves à direita
-    for (int i = child->keys_size - 1; i >= 0; i--) {
-        child->keys[i + 1] = child->keys[i];
+    // Abre espaço na posição 0 de `child.keys` deslocando suas chaves à direita
+    for (int i = child.keys_size - 1; i >= 0; i--) {
+        child.keys[i + 1] = child.keys[i];
     }
 
-    // Se `child` não for folha, desloca também seus ponteiros de filhos à direita
-    if (!child->isLeaf) {
-        for (int i = child->keys_size; i >= 0; i--) {
-            child->childs[i + 1] = child->childs[i];
+    // Se `child` não for folha, desloca também seus offsets de filhos à direita
+    if (!child.isLeaf) {
+        for (int i = child.keys_size; i >= 0; i--) {
+            child.childs[i + 1] = child.childs[i];
         }
     }
 
     // A chave separadora do pai desce para o início de `child`
-    child->keys[0] = x->keys[idx - 1];
+    child.keys[0] = x->keys[idx - 1];
 
     // O último filho de `sibling` passa a ser o primeiro filho de `child`
-    if (!child->isLeaf) {
-        child->childs[0] = sibling->childs[sibling->keys_size];
-        if (child->childs[0]) {
-            child->childs[0]->parent = child;
+    if (!child.isLeaf) {
+        child.childs[0] = sibling.childs[sibling.keys_size];
+        if (child.childs[0] != DISK_NULL) {
+            Node moved;
+            disk_read(T, child.childs[0], &moved);
+            moved.parent = child.self_offset;
+            disk_write(T, &moved);
         }
-        sibling->childs[sibling->keys_size] = NULL; // Limpa a referência antiga em `sibling`
+        sibling.childs[sibling.keys_size] = DISK_NULL; // Limpa a referência antiga em `sibling`
     }
 
     // A maior chave de `sibling` sobe para ocupar o lugar da separadora no pai `x`
-    x->keys[idx - 1] = sibling->keys[sibling->keys_size - 1];
+    x->keys[idx - 1] = sibling.keys[sibling.keys_size - 1];
 
-    child->keys_size++;
-    sibling->keys_size--;
+    child.keys_size++;
+    sibling.keys_size--;
+
+    disk_write(T, &child);
+    disk_write(T, &sibling);
+    disk_write(T, x);
 }
 
 /**
- * @brief Empresta uma chave do irmão direito para `x`.
+ * @brief Empresta uma chave do irmão direito para o filho em `idx`.
  * 
- * @param[in,out] x Ponteiro para o nó pai interno.
+ * @param[in,out] T Ponteiro para a Árvore B em disco.
+ * @param[in,out] x Ponteiro para o nó pai interno em RAM.
  * @param[in] idx Índice do filho que receberá a chave emprestada.
  */
-void btree_borrow_from_next(Node *x, int idx) {
-    Node *child = x->childs[idx];
-    Node *sibling = x->childs[idx + 1];
+void btree_borrow_from_next(BTree *T, Node *x, int idx) {
+    Node child;
+    Node sibling;
+    disk_read(T, x->childs[idx], &child);
+    disk_read(T, x->childs[idx + 1], &sibling);
 
     // A chave separadora do pai desce para o final de `child`
-    child->keys[child->keys_size] = x->keys[idx];
+    child.keys[child.keys_size] = x->keys[idx];
 
     // O primeiro filho de `sibling` passa a ser o último filho de `child`
-    if (!child->isLeaf) {
-        child->childs[child->keys_size + 1] = sibling->childs[0];
-        if (child->childs[child->keys_size + 1]) {
-            child->childs[child->keys_size + 1]->parent = child;
+    if (!child.isLeaf) {
+        child.childs[child.keys_size + 1] = sibling.childs[0];
+        if (child.childs[child.keys_size + 1] != DISK_NULL) {
+            Node moved;
+            disk_read(T, child.childs[child.keys_size + 1], &moved);
+            moved.parent = child.self_offset;
+            disk_write(T, &moved);
         }
     }
 
     // A menor chave de `sibling` sobe para ocupar o lugar da separadora no pai `x`
-    x->keys[idx] = sibling->keys[0];
+    x->keys[idx] = sibling.keys[0];
 
     // Desloca as chaves restantes de `sibling` uma posição à esquerda
-    for (int i = 1; i < sibling->keys_size; i++) {
-        sibling->keys[i - 1] = sibling->keys[i];
+    for (int i = 1; i < sibling.keys_size; i++) {
+        sibling.keys[i - 1] = sibling.keys[i];
     }
 
     // Se `sibling` não for folha, desloca seus filhos à esquerda e limpa a última posição
-    if (!sibling->isLeaf) {
-        for (int i = 1; i <= sibling->keys_size; i++) {
-            sibling->childs[i - 1] = sibling->childs[i];
+    if (!sibling.isLeaf) {
+        for (int i = 1; i <= sibling.keys_size; i++) {
+            sibling.childs[i - 1] = sibling.childs[i];
         }
-        sibling->childs[sibling->keys_size] = NULL;
+        sibling.childs[sibling.keys_size] = DISK_NULL;
     }
 
-    child->keys_size++;
-    sibling->keys_size--;
+    child.keys_size++;
+    sibling.keys_size--;
+
+    disk_write(T, &child);
+    disk_write(T, &sibling);
+    disk_write(T, x);
 }
 
 /**
@@ -501,23 +694,36 @@ void btree_borrow_from_next(Node *x, int idx) {
  *          - Caso 3b: se nenhum irmão puder emprestar, funde o filho em `idx` com um irmão adjacente
  *            (com o direito, ou com o esquerdo caso `idx` seja o último filho de `x`).
  * 
- * @param[in,out] x Ponteiro para o nó pai interno.
+ * @param[in,out] T Ponteiro para a Árvore B em disco.
+ * @param[in,out] x Ponteiro para o nó pai interno em RAM.
  * @param[in] idx Índice do filho de `x` que está com apenas `T_PARAM - 1` chaves.
  */
-void btree_fill_child(Node *x, int idx) {
-    if (idx > 0 && x->childs[idx - 1]->keys_size >= T_PARAM) {
-        // Caso 3a: irmão esquerdo tem chaves sobrando
-        btree_borrow_from_prev(x, idx);
-    } else if (idx < x->keys_size && x->childs[idx + 1]->keys_size >= T_PARAM) {
-        // Caso 3a: irmão direito tem chaves sobrando
-        btree_borrow_from_next(x, idx);
-    } else {
-        // Caso 3b: ambos os irmãos adjacentes têm apenas `T_PARAM - 1` chaves -> funde
-        if (idx < x->keys_size) {
-            btree_merge(x, idx);     // Funde `childs[idx]` com o irmão direito
-        } else {
-            btree_merge(x, idx - 1); // `idx` é o último filho: funde com o irmão esquerdo
+void btree_fill_child(BTree *T, Node *x, int idx) {
+    if (idx > 0) {
+        Node prev;
+        disk_read(T, x->childs[idx - 1], &prev);
+        if (prev.keys_size >= T_PARAM) {
+            // Caso 3a: irmão esquerdo tem chaves sobrando
+            btree_borrow_from_prev(T, x, idx);
+            return;
         }
+    }
+
+    if (idx < x->keys_size) {
+        Node next;
+        disk_read(T, x->childs[idx + 1], &next);
+        if (next.keys_size >= T_PARAM) {
+            // Caso 3a: irmão direito tem chaves sobrando
+            btree_borrow_from_next(T, x, idx);
+            return;
+        }
+    }
+
+    // Caso 3b: ambos os irmãos adjacentes têm apenas `T_PARAM - 1` chaves -> funde
+    if (idx < x->keys_size) {
+        btree_merge(T, x, idx);     // Funde `childs[idx]` com o irmão direito
+    } else {
+        btree_merge(T, x, idx - 1); // `idx` é o último filho: funde com o irmão esquerdo
     }
 }
 
@@ -525,74 +731,86 @@ void btree_fill_child(Node *x, int idx) {
  * @brief Remove recursivamente uma chave de uma subárvore B seguindo os casos do Cormen.
  * 
  * @details Mantém a invariante de que, ao entrar em qualquer nó `x` (exceto possivelmente a raiz),
- *          `x->keys_size >= T_PARAM`. Trata diretamente:
+ *          `x.keys_size >= T_PARAM`. Trata diretamente:
  *          - Caso 1: chave encontrada em uma folha;
  *          - Caso 2a/2b/2c: chave encontrada em um nó interno (substituição por predecessor,
  *            substituição por sucessor ou fusão dos filhos adjacentes);
  *          - Caso 3a/3b: chave não está em `x`, garantindo via `btree_fill_child()` que o filho
  *            escolhido tenha >= `T_PARAM` chaves antes da chamada recursiva.
  * 
- * @param[in,out] x Ponteiro para o nó raiz da subárvore atual.
+ * @param[in,out] T Ponteiro para a Árvore B em disco.
+ * @param[in] x_off Offset do nó raiz da subárvore atual no disco.
  * @param[in] key Chave inteira a ser removida.
  */
-void btree_delete_rec(Node *x, int key) {
-    // Encontra o primeiro índice `idx` onde `x->keys[idx] >= key`
+void btree_delete_rec(BTree *T, DiskOffset x_off, int key) {
+    Node x;
+    disk_read(T, x_off, &x);
+
+    // Encontra o primeiro índice `idx` onde `x.keys[idx] >= key`
     int idx = 0;
-    while (idx < x->keys_size && x->keys[idx] < key) {
+    while (idx < x.keys_size && x.keys[idx] < key) {
         idx++;
     }
 
     // --- A chave `key` foi encontrada diretamente no nó `x` ---
-    if (idx < x->keys_size && x->keys[idx] == key) {
-        if (x->isLeaf) {
-            // Caso 1: `x` é folha, remove `x->keys[idx]` deslocando o restante à esquerda
-            for (int i = idx + 1; i < x->keys_size; i++) {
-                x->keys[i - 1] = x->keys[i];
+    if (idx < x.keys_size && x.keys[idx] == key) {
+        if (x.isLeaf) {
+            // Caso 1: `x` é folha, remove `x.keys[idx]` deslocando o restante à esquerda
+            for (int i = idx + 1; i < x.keys_size; i++) {
+                x.keys[i - 1] = x.keys[i];
             }
-            x->keys_size--;
+            x.keys_size--;
+            disk_write(T, &x);
         } else {
             // Caso 2: `x` é nó interno
-            Node *left_child = x->childs[idx];
-            Node *right_child = x->childs[idx + 1];
+            Node left_child;
+            Node right_child;
+            disk_read(T, x.childs[idx], &left_child);
+            disk_read(T, x.childs[idx + 1], &right_child);
 
-            if (left_child->keys_size >= T_PARAM) {
+            if (left_child.keys_size >= T_PARAM) {
                 // Caso 2a: filho esquerdo tem >= `T_PARAM` chaves -> substitui pelo predecessor
-                int pred = btree_maximum(left_child);
-                x->keys[idx] = pred;
-                btree_delete_rec(left_child, pred);
-            } else if (right_child->keys_size >= T_PARAM) {
+                int pred = btree_maximum(T, left_child.self_offset);
+                x.keys[idx] = pred;
+                disk_write(T, &x); // Persiste `x` antes da recursão
+                btree_delete_rec(T, left_child.self_offset, pred);
+            } else if (right_child.keys_size >= T_PARAM) {
                 // Caso 2b: filho direito tem >= `T_PARAM` chaves -> substitui pelo sucessor
-                int succ = btree_minimum(right_child);
-                x->keys[idx] = succ;
-                btree_delete_rec(right_child, succ);
+                int succ = btree_minimum(T, right_child.self_offset);
+                x.keys[idx] = succ;
+                disk_write(T, &x); // Persiste `x` antes da recursão
+                btree_delete_rec(T, right_child.self_offset, succ);
             } else {
                 // Caso 2c: ambos têm `T_PARAM - 1` chaves -> funde `left_child`, `key` e `right_child`
-                btree_merge(x, idx);
-                // Agora `key` está dentro de `left_child` (que tem `2 * T_PARAM - 1` chaves)
-                btree_delete_rec(left_child, key);
+                DiskOffset merged_off = x.childs[idx];
+                btree_merge(T, &x, idx);
+                // Agora `key` está dentro de `merged_off` (que tem `2 * T_PARAM - 1` chaves)
+                btree_delete_rec(T, merged_off, key);
             }
         }
     } else {
         // --- A chave `key` não está em `x` ---
-        if (x->isLeaf) {
+        if (x.isLeaf) {
             // Chegou a uma folha sem encontrar: a chave não existe na árvore
             return;
         }
 
         // Registra se `key` deve estar na subárvore do último filho de `x`
-        bool is_last_child = (idx == x->keys_size);
+        bool is_last_child = (idx == x.keys_size);
 
         // Caso 3: se o filho onde vamos descer só tem `T_PARAM - 1` chaves, reforça-o antes
-        if (x->childs[idx]->keys_size < T_PARAM) {
-            btree_fill_child(x, idx);
+        Node child;
+        disk_read(T, x.childs[idx], &child);
+        if (child.keys_size < T_PARAM) {
+            btree_fill_child(T, &x, idx);
         }
 
-        // Se o último filho foi fundido com o penúltimo, `x->keys_size` diminuiu em 1
+        // Se o último filho foi fundido com o penúltimo, `x.keys_size` diminuiu em 1
         // e o nó fundido agora está em `idx - 1`
-        if (is_last_child && idx > x->keys_size) {
-            btree_delete_rec(x->childs[idx - 1], key);
+        if (is_last_child && idx > x.keys_size) {
+            btree_delete_rec(T, x.childs[idx - 1], key);
         } else {
-            btree_delete_rec(x->childs[idx], key);
+            btree_delete_rec(T, x.childs[idx], key);
         }
     }
 }
@@ -600,126 +818,86 @@ void btree_delete_rec(Node *x, int key) {
 /**
  * @brief Remove uma chave de uma Árvore B mantendo todas as suas propriedades.
  * 
- * @details Delega a remoção para `btree_delete_rec()` e, ao retornar, verifica se a raiz
- *          ficou sem chaves:
- *          - Se a raiz era folha, a árvore ficou vazia;
+ * @details Delega a remoção para `btree_delete_rec()` e, ao retornar, relê a raiz do disco
+ *          para verificar se ela ficou sem chaves:
+ *          - Se a raiz era folha, a árvore ficou vazia (`root_offset = DISK_NULL`);
  *          - Se a raiz era nó interno, seu único filho restante assume como
  *            nova raiz, reduzindo a altura da árvore em 1.
- *          Em ambos os casos, a raiz antiga é desalocada.
+ *          Em ambos os casos, o cabeçalho é atualizado e a raiz antiga é liberada na free-list.
  * 
  * @param[in,out] T Ponteiro para a Árvore B onde a chave será removida.
  * @param[in] key Chave inteira a ser removida.
  */
 void btree_delete(BTree *T, int key) {
-    if (!T || !T->root) {
+    if (!T || T->header.root_offset == DISK_NULL) {
         return; // Árvore vazia: nada a remover
     }
 
-    btree_delete_rec(T->root, key);
+    btree_delete_rec(T, T->header.root_offset, key);
 
-    // Se a raiz ficou vazia após a remoção (por esvaziar a única folha ou por merge dos seus 2 filhos)
-    if (T->root->keys_size == 0) {
-        Node *old_root = T->root;
+    // Relê a raiz do disco para verificar se ficou vazia após a remoção
+    Node root;
+    disk_read(T, T->header.root_offset, &root);
 
-        if (old_root->isLeaf) {
-            // A última chave da árvore foi removida: árvore volta ao estado vazio (`NULL`)
-            T->root = NULL;
+    if (root.keys_size == 0) {
+        DiskOffset old_root_off = root.self_offset;
+
+        if (root.isLeaf) {
+            // A última chave da árvore foi removida: árvore volta ao estado vazio (`DISK_NULL`)
+            T->header.root_offset = DISK_NULL;
         } else {
             // A altura da árvore encolhe em 1: o filho resultante do merge vira a nova raiz
-            T->root = old_root->childs[0];
-            T->root->parent = NULL;
+            T->header.root_offset = root.childs[0];
+            Node new_root;
+            disk_read(T, T->header.root_offset, &new_root);
+            new_root.parent = DISK_NULL;
+            disk_write(T, &new_root);
         }
 
-        node_free(old_root);
+        disk_header_write(T);
+        disk_free_node(T, old_root_off);
     }
-}
-
-/**
- * @brief Calcula recursivamente a quantidade total de chaves contidas em uma subárvore B.
- * 
- * @param[in] x Ponteiro para o nó raiz da subárvore B a ser contabilizada.
- * 
- * @return Inteiro não-negativo representando o total de chaves armazenadas na subárvore.
- */
-int btree_size(Node *x) {
-    if (!x) {
-        return 0; // Uma subárvore vazia possui 0 chaves
-    }
-
-    int total = x->keys_size; // Inicia com a quantidade de chaves do nó atual
-
-    // Soma recursivamente as chaves de todos os filhos
-    if (!x->isLeaf) {
-        for (int i = 0; i <= x->keys_size; i++) {
-            total += btree_size(x->childs[i]);
-        }
-    }
-
-    return total;
 }
 
 /**
  * @brief Imprime recursivamente (em-ordem) todas as chaves de uma subárvore B.
  * 
- * @param[in] n Ponteiro para o nó raiz da subárvore a ser impressa.
+ * @param[in,out] T Ponteiro para a Árvore B em disco.
+ * @param[in] n_off Offset do nó raiz da subárvore a ser impressa.
  */
-void btree_printRec(Node *n) {
-    if (!n) {
+void btree_printRec(BTree *T, DiskOffset n_off) {
+    if (n_off == DISK_NULL) {
         return;
     }
 
-    for (int i = 0; i < n->keys_size; i++) {
-        if (!n->isLeaf) {
-            btree_printRec(n->childs[i]);
+    Node n;
+    disk_read(T, n_off, &n);
+
+    for (int i = 0; i < n.keys_size; i++) {
+        if (!n.isLeaf) {
+            btree_printRec(T, n.childs[i]);
         }
-        printf("%02d ", n->keys[i]);
+        printf("%02d ", n.keys[i]);
     }
 
-    if (!n->isLeaf) {
-        btree_printRec(n->childs[n->keys_size]);
+    if (!n.isLeaf) {
+        btree_printRec(T, n.childs[n.keys_size]);
     }
 }
 
 /**
  * @brief Imprime uma representação textual linear (em-ordem) de uma Árvore B.
  * 
- * @param[in] T Ponteiro para a Árvore B a ser impressa.
+ * @param[in,out] T Ponteiro para a Árvore B a ser impressa.
  */
 void btree_print(BTree *T) {
     printf("BTree: [ ");
 
     if (T) {
-        btree_printRec(T->root);
+        btree_printRec(T, T->header.root_offset);
     }
 
     printf("]\n");
-}
-
-/**
- * @brief Percorre uma subárvore B em-ordem e armazena suas chaves em um vetor.
- * 
- * @param[in] nd Ponteiro para o nó raiz da subárvore a ser percorrida.
- * @param[out] arr Ponteiro para um vetor (já alocado) onde as chaves serão armazenadas.
- * @param[in,out] index Ponteiro para a variável inteira que controla a posição atual no vetor.
- *                      Deve apontar para um valor inicial de `0` na primeira chamada.
- */
-void btree_store(Node *nd, int *arr, int *index) {
-    if (!nd) {
-        return;
-    }
-
-    // Percurso em-ordem: intercala cada filho `childs[i]` com a chave `keys[i]`
-    for (int i = 0; i < nd->keys_size; i++) {
-        if (!nd->isLeaf) {
-            btree_store(nd->childs[i], arr, index);
-        }
-        arr[(*index)++] = nd->keys[i];
-    }
-
-    // Por fim, percorre o último filho à direita da última chave
-    if (!nd->isLeaf) {
-        btree_store(nd->childs[nd->keys_size], arr, index);
-    }
 }
 
 /**
@@ -766,13 +944,17 @@ int int_comp(const void *a, const void *b) {
  *          exibir cada nó com todas as suas chaves agrupadas entre colchetes, seguido
  *          pelos seus filhos da esquerda para a direita.
  * 
- * @param[in] root Ponteiro para o nó raiz da subárvore a ser impressa.
+ * @param[in,out] T Ponteiro para a Árvore B em disco.
+ * @param[in] root_off Offset do nó raiz da subárvore a ser impressa.
  * @param[in] depth Profundidade atual do nó (deve ser `0` na chamada inicial para a raiz).
  */
-void btree_printTreeRec(Node *root, int depth) {
-    if (!root) {
+void btree_printTreeRec(BTree *T, DiskOffset root_off, int depth) {
+    if (root_off == DISK_NULL) {
         return;
     }
+
+    Node root;
+    disk_read(T, root_off, &root);
 
     // Imprime a indentação correspondente ao nível atual
     for (int i = 0; i < depth * TAB_SIZE; i++) {
@@ -781,15 +963,15 @@ void btree_printTreeRec(Node *root, int depth) {
 
     // Imprime todas as chaves agrupadas neste nó
     printf("[ ");
-    for (int i = 0; i < root->keys_size; i++) {
-        printf("%02d ", root->keys[i]);
+    for (int i = 0; i < root.keys_size; i++) {
+        printf("%02d ", root.keys[i]);
     }
     printf("]\n");
 
     // Desce recursivamente para todos os filhos deste nó
-    if (!root->isLeaf) {
-        for (int i = 0; i <= root->keys_size; i++) {
-            btree_printTreeRec(root->childs[i], depth + 1);
+    if (!root.isLeaf) {
+        for (int i = 0; i <= root.keys_size; i++) {
+            btree_printTreeRec(T, root.childs[i], depth + 1);
         }
     }
 }
@@ -797,15 +979,15 @@ void btree_printTreeRec(Node *root, int depth) {
 /**
  * @brief Imprime uma representação textual da estrutura hierárquica completa de uma Árvore B.
  * 
- * @param[in] T Ponteiro para a Árvore B a ser representada.
+ * @param[in,out] T Ponteiro para a Árvore B a ser representada.
  */
 void btree_printTree(BTree *T) {
-    if (!T || !T->root) {
+    if (!T || T->header.root_offset == DISK_NULL) {
         printf("(árvore vazia)\n");
         return;
     }
 
-    btree_printTreeRec(T->root, 0);
+    btree_printTreeRec(T, T->header.root_offset, 0);
 }
 
 
@@ -965,13 +1147,27 @@ int arr_insert_sorted(int *arr, int N, int value) {
 }
 
 /**
+ * @brief Embaralha aleatoriamente os elementos de um arranjo no lugar (Fisher-Yates).
+ * 
+ * @param[in,out] arr Ponteiro para o arranjo de inteiros a ser embaralhado.
+ * @param[in] N Quantidade de elementos contidos no arranjo.
+ */
+void arr_shuffle(int *arr, const int N) {
+    for (int i = N - 1; i > 0; i--) {
+        int j = rand() % (i + 1);
+        swap(&arr[i], &arr[j]);
+    }
+}
+
+/**
  * @brief Percorre uma subárvore B em-ordem e armazena suas chaves em um vetor com checagem de limite.
  * 
  * @details Funciona de forma semelhante a `btree_store()`, porém interrompe imediatamente com
  *          `false` caso a árvore possua mais chaves do que `max_size`. Isso evita estouro de
  *          buffer e dispensa uma travessia prévia com `btree_size()`.
  * 
- * @param[in] nd Ponteiro para o nó raiz da subárvore a ser percorrida.
+ * @param[in,out] T Ponteiro para a Árvore B em disco.
+ * @param[in] nd_off Offset do nó raiz da subárvore a ser percorrida.
  * @param[out] arr Ponteiro para o vetor onde as chaves serão gravadas.
  * @param[in,out] index Ponteiro para o índice de escrita atual (deve iniciar em `0`).
  * @param[in] max_size Capacidade máxima esperada de chaves em `arr`.
@@ -981,14 +1177,17 @@ int arr_insert_sorted(int *arr, int N, int value) {
  * @retval - `true`: se todas as chaves foram extraídas sem exceder `max_size`;
  * @retval - `false`: se a subárvore contiver mais do que `max_size` chaves.
  */
-bool btree_store_checked(const Node *nd, int *arr, int *index, const int max_size) {
-    if (!nd) {
+bool btree_store_checked(BTree *T, DiskOffset nd_off, int *arr, int *index, const int max_size) {
+    if (nd_off == DISK_NULL) {
         return true;
     }
 
-    for (int i = 0; i < nd->keys_size; i++) {
-        if (!nd->isLeaf) {
-            if (!btree_store_checked(nd->childs[i], arr, index, max_size)) {
+    Node nd;
+    disk_read(T, nd_off, &nd);
+
+    for (int i = 0; i < nd.keys_size; i++) {
+        if (!nd.isLeaf) {
+            if (!btree_store_checked(T, nd.childs[i], arr, index, max_size)) {
                 return false;
             }
         }
@@ -996,11 +1195,11 @@ bool btree_store_checked(const Node *nd, int *arr, int *index, const int max_siz
         if (*index >= max_size) {
             return false; // A árvore contém mais chaves do que o esperado
         }
-        arr[(*index)++] = nd->keys[i];
+        arr[(*index)++] = nd.keys[i];
     }
 
-    if (!nd->isLeaf) {
-        if (!btree_store_checked(nd->childs[nd->keys_size], arr, index, max_size)) {
+    if (!nd.isLeaf) {
+        if (!btree_store_checked(T, nd.childs[nd.keys_size], arr, index, max_size)) {
             return false;
         }
     }
@@ -1009,29 +1208,29 @@ bool btree_store_checked(const Node *nd, int *arr, int *index, const int max_siz
 }
 
 /**
- * @brief Verifica se uma subárvore B possui exatamente as mesmas chaves (em-ordem)
+ * @brief Verifica se uma Árvore B possui exatamente as mesmas chaves (em-ordem)
  *        de um vetor de referência já ordenado, sem alocar memória dinâmica.
  * 
- * @param[in] nd Ponteiro para o nó raiz da subárvore B a ser verificada.
+ * @param[in,out] T Ponteiro para a Árvore B em disco a ser verificada.
  * @param[in] sorted_data Ponteiro para o vetor de referência (obrigatoriamente em ordem crescente).
  * @param[in] N Quantidade de elementos contidos em `sorted_data`.
  * @param[out] scratch_buf Vetor auxiliar pré-alocado de tamanho >= `N` para receber o percurso.
  * 
  * @return Resultado da validação dos dados.
  * 
- * @retval - `true`: se a subárvore contiver exatamente as mesmas `N` chaves em ordem crescente;
+ * @retval - `true`: se a árvore contiver exatamente as mesmas `N` chaves em ordem crescente;
  * @retval - `false`: caso a quantidade ou qualquer chave divirja.
  */
-bool btree_check_sorted(const Node *nd, const int *const sorted_data, const int N, int *scratch_buf) {
+bool btree_check_sorted(BTree *T, const int *const sorted_data, const int N, int *scratch_buf) {
     if (N == 0) {
-        return (nd == NULL); // Convenção: árvore vazia deve ter `root == NULL`
+        return (!T || T->header.root_offset == DISK_NULL); // Convenção: árvore vazia deve ter `root_offset == DISK_NULL`
     }
-    if (!nd) {
+    if (!T || T->header.root_offset == DISK_NULL) {
         return false;
     }
 
     int index = 0;
-    if (!btree_store_checked(nd, scratch_buf, &index, N)) {
+    if (!btree_store_checked(T, T->header.root_offset, scratch_buf, &index, N)) {
         return false; // Havia mais do que `N` chaves na árvore
     }
 
@@ -1049,56 +1248,20 @@ bool btree_check_sorted(const Node *nd, const int *const sorted_data, const int 
 }
 
 /**
- * @brief Verifica se uma subárvore B possui exatamente as mesmas chaves (em-ordem)
- *        de um vetor de referência arbitrário (não necessariamente ordenado).
- * 
- * @param[in] nd Ponteiro para o nó raiz da subárvore B a ser verificada.
- * @param[in] data Ponteiro para o vetor contendo as chaves de referência.
- * @param[in] N Quantidade de elementos contidos em `data`.
- * 
- * @return Resultado da validação dos dados.
- * 
- * @retval - `true`: se a subárvore contiver exatamente as mesmas chaves em-ordem do vetor;
- * @retval - `false`: caso haja divergência de tamanho, chaves ou falha de alocação.
- */
-bool btree_check(const Node *nd, const int *const data, const int N) {
-    if (N == 0) {
-        return (nd == NULL);
-    }
-
-    int *sorted_copy = (int *) malloc(sizeof(int) * N);
-    int *scratch_buf = (int *) malloc(sizeof(int) * N);
-    if (!sorted_copy || !scratch_buf) {
-        free(sorted_copy);
-        free(scratch_buf);
-        return false;
-    }
-
-    memcpy(sorted_copy, data, sizeof(int) * N);
-    qsort(sorted_copy, N, sizeof(int), int_comp);
-
-    bool match = btree_check_sorted(nd, sorted_copy, N, scratch_buf);
-
-    free(scratch_buf);
-    free(sorted_copy);
-
-    return match;
-}
-
-/**
- * @brief Valida recursivamente todas as invariantes estruturais de uma subárvore B.
+ * @brief Valida recursivamente todas as invariantes estruturais de uma subárvore B em disco.
  * 
  * @details Verifica para cada nó visitado:
- *          1. Integridade do ponteiro `parent`;
+ *          1. Consistência de `self_offset` e integridade do offset `parent`;
  *          2. Limites de ocupação: `[1, 2t-1]` na raiz e `[t-1, 2t-1]` nos demais nós;
  *          3. Ordenação estrita crescente das chaves dentro do nó e respeito aos limites de intervalo
  *             `(min_key, max_key)` impostos pelos ancestrais;
  *          4. Profundidade uniforme de todas as folhas (via `leaf_depth`);
- *          5. Consistência entre `isLeaf` e os ponteiros em `childs` (filhos ativos não-nulos em
- *             nós internos e todas as posições ociosas zeradas com `NULL`).
+ *          5. Consistência entre `isLeaf` e os offsets em `childs` (filhos ativos diferentes de
+ *             `DISK_NULL` em nós internos e todas as posições ociosas iguais a `DISK_NULL`).
  * 
- * @param[in] n Ponteiro para o nó atual a ser validado.
- * @param[in] expected_parent Ponteiro esperado para `n->parent` (`NULL` na raiz).
+ * @param[in,out] T Ponteiro para a Árvore B em disco.
+ * @param[in] n_off Offset do nó atual a ser validado.
+ * @param[in] expected_parent Offset esperado para `n.parent` (`DISK_NULL` na raiz).
  * @param[in] min_key Ponteiro para o limite inferior exclusivo das chaves de `n` (ou `NULL`).
  * @param[in] max_key Ponteiro para o limite superior exclusivo das chaves de `n` (ou `NULL`).
  * @param[in] depth Profundidade atual do nó (raiz = `0`).
@@ -1111,46 +1274,50 @@ bool btree_check(const Node *nd, const int *const data, const int N) {
  * @retval - `false`: caso qualquer invariante estrutural seja violada.
  */
 bool valid_btree_node(
-            const Node *n,
-            const Node *expected_parent,
+            BTree *T,
+            DiskOffset n_off,
+            DiskOffset expected_parent,
             const int *min_key,
             const int *max_key,
             int depth,
             int *leaf_depth,
             bool is_root
         ) {
-    if (!n) {
-        return false; // Um ponteiro de filho ativo nunca pode ser NULL
+    if (n_off == DISK_NULL) {
+        return false; // Um offset de filho ativo nunca pode ser DISK_NULL
     }
 
-    // 1. Valida a integridade bidirecional do ponteiro `parent`
-    if (n->parent != expected_parent) {
+    Node n;
+    disk_read(T, n_off, &n);
+
+    // 1. Valida a consistência do próprio offset e a integridade bidirecional de `parent`
+    if (n.self_offset != n_off || n.parent != expected_parent) {
         return false;
     }
 
     // 2. Valida os limites de ocupação de chaves (`keys_size`)
-    // Na convenção adotada (`T->root == NULL` quando vazia), toda raiz existente tem >= 1 chave
+    // Na convenção adotada (`root_offset == DISK_NULL` quando vazia), toda raiz existente tem >= 1 chave
     const int min_keys = is_root ? 1 : (T_PARAM - 1);
     const int max_keys = 2 * T_PARAM - 1;
-    if (n->keys_size < min_keys || n->keys_size > max_keys) {
+    if (n.keys_size < min_keys || n.keys_size > max_keys) {
         return false;
     }
 
     // 3. Valida a ordenação das chaves do nó e limites de intervalo entre nós, Propriedades 1 e 3
-    for (int i = 0; i < n->keys_size; i++) {
-        if (i > 0 && n->keys[i - 1] >= n->keys[i]) {
+    for (int i = 0; i < n.keys_size; i++) {
+        if (i > 0 && n.keys[i - 1] >= n.keys[i]) {
             return false; // Chaves fora de ordem ou duplicadas dentro do nó
         }
-        if (min_key && n->keys[i] <= *min_key) {
+        if (min_key && n.keys[i] <= *min_key) {
             return false; // Chave viola o piso definido pelos ancestrais
         }
-        if (max_key && n->keys[i] >= *max_key) {
+        if (max_key && n.keys[i] >= *max_key) {
             return false; // Chave viola o teto definido pelos ancestrais
         }
     }
 
     // 4. Regras específicas de nós folha, Propriedades 2 e 4
-    if (n->isLeaf) {
+    if (n.isLeaf) {
         // Todas as folhas devem estar exatamente na mesma profundidade
         if (*leaf_depth == -1) {
             *leaf_depth = depth;
@@ -1158,9 +1325,9 @@ bool valid_btree_node(
             return false;
         }
 
-        // Validação estrutural: nenhum ponteiro de filho pode estar preenchido em uma folha
+        // Validação estrutural: nenhum offset de filho pode estar preenchido em uma folha
         for (int i = 0; i < 2 * T_PARAM; i++) {
-            if (n->childs[i] != NULL) {
+            if (n.childs[i] != DISK_NULL) {
                 return false;
             }
         }
@@ -1169,18 +1336,18 @@ bool valid_btree_node(
     }
 
     // 5. Regras específicas de nós internos: valida os `keys_size + 1` filhos ativos
-    for (int i = 0; i <= n->keys_size; i++) {
-        const int *child_min = (i == 0) ? min_key : &n->keys[i - 1];
-        const int *child_max = (i == n->keys_size) ? max_key : &n->keys[i];
+    for (int i = 0; i <= n.keys_size; i++) {
+        const int *child_min = (i == 0) ? min_key : &n.keys[i - 1];
+        const int *child_max = (i == n.keys_size) ? max_key : &n.keys[i];
 
-        if (!valid_btree_node(n->childs[i], n, child_min, child_max, depth + 1, leaf_depth, false)) {
+        if (!valid_btree_node(T, n.childs[i], n.self_offset, child_min, child_max, depth + 1, leaf_depth, false)) {
             return false;
         }
     }
 
-    // Validação estrutural: posições ociosas de `childs` devem permanecer zeradas (`NULL`)
-    for (int i = n->keys_size + 1; i < 2 * T_PARAM; i++) {
-        if (n->childs[i] != NULL) {
+    // Validação estrutural: posições ociosas de `childs` devem permanecer em `DISK_NULL`
+    for (int i = n.keys_size + 1; i < 2 * T_PARAM; i++) {
+        if (n.childs[i] != DISK_NULL) {
             return false;
         }
     }
@@ -1192,20 +1359,169 @@ bool valid_btree_node(
  * @brief Valida estruturalmente se uma árvore obedece a todas as propriedades
  *        de uma Árvore B de grau mínimo `T_PARAM`.
  * 
- * @param[in] root Ponteiro para o nó raiz da Árvore B a ser validada.
+ * @param[in,out] T Ponteiro para a Árvore B em disco a ser validada.
  * 
  * @return Resultado da validação completa da árvore.
  * 
  * @retval - `true`: se for uma Árvore B perfeitamente válida (incluindo árvore vazia);
  * @retval - `false`: caso qualquer propriedade estrutural seja violada.
  */
-bool valid_btree(const Node *root) {
-    if (!root) {
-        return true; // Uma árvore vazia (`NULL`) é válida
+bool valid_btree(BTree *T) {
+    if (!T || T->header.root_offset == DISK_NULL) {
+        return true; // Uma árvore vazia (`DISK_NULL`) é válida
     }
 
     int leaf_depth = -1; // Será fixado pela primeira folha visitada
-    return valid_btree_node(root, NULL, NULL, NULL, 0, &leaf_depth, true);
+    return valid_btree_node(T, T->header.root_offset, DISK_NULL, NULL, NULL, 0, &leaf_depth, true);
+}
+
+/**
+ * @brief Executa e valida um único cenário completo de inserções e remoções em uma Árvore B.
+ * 
+ * @details Aloca uma Árvore B vazia, insere todas as chaves de `data_insert` e depois remove
+ *          todas as chaves de `data_remove`. A cada operação, valida dados em-ordem
+ *          (`btree_check_sorted()`), invariantes estruturais (`valid_btree()`) e busca (`btree_search()`).
+ * 
+ * @param[in] data_insert Sequência de `N` chaves a serem inseridas.
+ * @param[in] data_remove Sequência de `N` chaves a serem removidas.
+ * @param[in] N Quantidade de elementos nas sequências.
+ * @param[out] expected Buffer pré-alocado de tamanho >= `N` para manter o conjunto esperado ordenado.
+ * @param[out] tree_buf Buffer pré-alocado de tamanho >= `N` para extrair as chaves da árvore.
+ * @param[in] test_id Identificador numérico do teste (usado apenas na impressão via `SHOW_STEPS`).
+ * @param[in] allow_trace Permite a impressão detalhada caso `SHOW_STEPS` esteja definido.
+ * 
+ * @return Código de status do cenário.
+ * 
+ * @retval - `0`: A árvore permaneceu válida durante o cenário de teste;
+ * @retval - `1`: Falha na alocação de memória para os arranjos auxiliares;
+ * @retval - `2`: Falha na alocação de memória para a estrutura da árvore (`btree_alloc`);
+ * @retval - `3`: Inconsistência de dados (`btree_check_sorted` falhou) após uma INSERÇÃO;
+ * @retval - `4`: Estrutura inválida (`valid_btree` falhou) após uma INSERÇÃO;
+ * @retval - `5`: Falha na busca (`btree_search` não encontrou a chave recém-inserida);
+ * @retval - `6`: Inconsistência de dados (`btree_check_sorted` falhou) após uma REMOÇÃO;
+ * @retval - `7`: Estrutura inválida (`valid_btree` falhou) após uma REMOÇÃO;
+ * @retval - `8`: Falha na busca (`btree_search` ainda encontrou uma chave recém-removida).
+ */
+int run_btree_scenario(
+            const int *data_insert,
+            const int *data_remove,
+            const int N,
+            int *expected,
+            int *tree_buf,
+            unsigned long long test_id,
+            bool allow_trace
+        ) {
+    // Faz o compilador não gerar avisos de variável não utilizada
+    (void) test_id;
+    (void) allow_trace;
+
+    BTree *T = btree_create(BTREE_FILENAME);
+    if (!T) {
+        return 2; // Falhou ao criar a árvore em disco
+    }
+
+    #ifdef SHOW_STEPS
+        if (allow_trace) {
+            printf("\n----------- teste nº %llu -----------\n", test_id);
+            printf("Ordem de inserção -> ");
+            data_print(data_insert, N);
+            printf("Ordem de remoção  -> ");
+            data_print(data_remove, N);
+            printf("\n");
+        }
+    #endif
+
+    int expected_size = 0;
+
+    // --- Inserções ---
+    for (int i = 0; i < N; i++) {
+        const int key = data_insert[i];
+        btree_insert(T, key);
+        expected_size = arr_insert_sorted(expected, expected_size, key);
+
+        #ifdef SHOW_STEPS
+            if (allow_trace) {
+                printf(">> Inserido %02d:\n", key);
+                btree_print(T);
+                btree_printTree(T);
+                printf("\n");
+            }
+        #endif
+
+        if (!btree_check_sorted(T, expected, expected_size, tree_buf)) {
+            btree_close(T);
+            return 3; // Dados inconsistentes após inserção
+        }
+
+        if (!valid_btree(T)) {
+            btree_close(T);
+            return 4; // Estrutura B-Tree inválida após inserção
+        }
+
+        BTreeSearchResult res = btree_search(T, T->header.root_offset, key);
+        if (res.node_offset == DISK_NULL || res.index < 0) {
+            btree_close(T);
+            return 5; // `btree_search` falhou após inserção
+        }
+
+        Node found_node;
+        disk_read(T, res.node_offset, &found_node);
+        if (res.index >= found_node.keys_size || found_node.keys[res.index] != key) {
+            btree_close(T);
+            return 5; // `btree_search` retornou nó/índice inconsistente após inserção
+        }
+    }
+
+    #ifdef SHOW_STEPS
+        if (allow_trace) {
+            printf("Árvore após todas as INSERÇÕES:\n");
+            btree_printTree(T);
+            printf("\n");
+        }
+    #endif
+
+    // --- Remoções ---
+    for (int i = 0; i < N; i++) {
+        const int key = data_remove[i];
+        btree_delete(T, key);
+        expected_size = arr_remove(expected, expected_size, key);
+
+        #ifdef SHOW_STEPS
+            if (allow_trace) {
+                printf(">> Removido %02d:\n", key);
+                btree_print(T);
+                btree_printTree(T);
+                printf("\n");
+            }
+        #endif
+
+        if (!btree_check_sorted(T, expected, expected_size, tree_buf)) {
+            btree_close(T);
+            return 6; // Dados inconsistentes após remoção
+        }
+
+        if (!valid_btree(T)) {
+            btree_close(T);
+            return 7; // Estrutura B-Tree inválida após remoção
+        }
+
+        BTreeSearchResult res = btree_search(T, T->header.root_offset, key);
+        if (res.node_offset != DISK_NULL || res.index != -1) {
+            btree_close(T);
+            return 8; // `btree_search` falhou após remoção
+        }
+    }
+
+    #ifdef SHOW_STEPS
+        if (allow_trace) {
+            printf("Árvore após todas as REMOÇÕES:\n");
+            btree_printTree(T);
+            printf("\n");
+        }
+    #endif
+
+    btree_close(T);
+    return 0;
 }
 
 /**
@@ -1253,107 +1569,13 @@ int brute_force_btree_validation(const int *data_base, const int N, unsigned lon
         memcpy(data_remove, data_base, sizeof(int) * N);
 
         do { // Loop de Remoção
-            BTree *T = btree_alloc();
-            if (!T) {
-                status = 2; // Falhou ao alocar a árvore
+            status = run_btree_scenario(data_insert, data_remove, N, expected, tree_buf, (*tested_count) + 1, true);
+
+            if (status != 0) {
                 goto cleanup;
             }
 
-            #ifdef SHOW_STEPS
-                printf("\n----------- teste nº %llu -----------\n", (*tested_count) + 1);
-                printf("Ordem de inserção -> ");
-                data_print(data_insert, N);
-                printf("Ordem de remoção  -> ");
-                data_print(data_remove, N);
-                printf("\n");
-            #endif
-
-            int expected_size = 0;
-
-            // --- Fase de Inserções ---
-            for (int i = 0; i < N; i++) {
-                const int key = data_insert[i];
-                btree_insert(T, key);
-                expected_size = arr_insert_sorted(expected, expected_size, key);
-
-                #ifdef SHOW_STEPS
-                    printf(">> Inserido %02d:\n", key);
-                    btree_print(T);
-                    btree_printTree(T);
-                    printf("\n");
-                #endif
-
-                if (!btree_check_sorted(T->root, expected, expected_size, tree_buf)) {
-                    btree_free(T);
-                    status = 3; // Dados inconsistentes após inserção
-                    goto cleanup;
-                }
-
-                if (!valid_btree(T->root)) {
-                    btree_free(T);
-                    status = 4; // Estrutura B-Tree inválida após inserção
-                    goto cleanup;
-                }
-
-                // Valida se `btree_search` localiza exatamente a chave recém-inserida
-                BTreeSearchResult res = btree_search(T->root, key);
-                if (!res.node || res.index < 0 || res.index >= res.node->keys_size || res.node->keys[res.index] != key) {
-                    btree_free(T);
-                    status = 5; // `btree_search` falhou após inserção
-                    goto cleanup;
-                }
-            }
-
-            #ifdef SHOW_STEPS
-                printf("Árvore após todas as INSERÇÕES:\n");
-                btree_printTree(T);
-                printf("\n");
-            #endif
-
-            // --- Fase de Remoções ---
-            // Neste ponto, `expected` já está ordenado e contém todas as `N` chaves
-            for (int i = 0; i < N; i++) {
-                const int key = data_remove[i];
-                btree_delete(T, key);
-                expected_size = arr_remove(expected, expected_size, key);
-
-                #ifdef SHOW_STEPS
-                    printf(">> Removido %02d:\n", key);
-                    btree_print(T);
-                    btree_printTree(T);
-                    printf("\n");
-                #endif
-
-                if (!btree_check_sorted(T->root, expected, expected_size, tree_buf)) {
-                    btree_free(T);
-                    status = 6; // Dados inconsistentes após remoção
-                    goto cleanup;
-                }
-
-                if (!valid_btree(T->root)) {
-                    btree_free(T);
-                    status = 7; // Estrutura B-Tree inválida após remoção
-                    goto cleanup;
-                }
-
-                // Valida se `btree_search` confirma que a chave removida não existe mais
-                BTreeSearchResult res = btree_search(T->root, key);
-                if (res.node != NULL || res.index != -1) {
-                    btree_free(T);
-                    status = 8; // `btree_search` falhou após remoção
-                    goto cleanup;
-                }
-            }
-
-            #ifdef SHOW_STEPS
-                printf("Árvore após todas as REMOÇÕES:\n");
-                btree_printTree(T);
-                printf("\n");
-            #endif
-
-            btree_free(T);
             (*tested_count)++;
-
         } while (perm_next(data_remove, N));
     } while (perm_next(data_insert, N));
 
@@ -1366,58 +1588,178 @@ cleanup:
     return status;
 }
 
+/**
+ * @brief Executa testes de estresse com árvores profundas (altura >= 3) combinando padrões
+ *        determinísticos (crescente/decrescente) e aleatórios (Fisher-Yates).
+ * 
+ * @param[in] N Quantidade de chaves por cenário.
+ * @param[in] random_rounds Quantidade de rodadas aleatórias além dos 4 cenários determinísticos.
+ * @param[in] seed Semente para a `srand()` dos cenários aleatórios.
+ * @param[out] tested_count Ponteiro para armazenar o total de cenários validados com sucesso.
+ * 
+ * @return Código de status do cenário.
+ * 
+ * @retval - `0`: A árvore permaneceu válida durante o teste de estresse;
+ * @retval - `2`: Falha na alocação de memória para a estrutura da árvore (`btree_alloc`);
+ * @retval - `3`: Inconsistência de dados (`btree_check_sorted` falhou) após uma INSERÇÃO;
+ * @retval - `4`: Estrutura inválida (`valid_btree` falhou) após uma INSERÇÃO;
+ * @retval - `5`: Falha na busca (`btree_search` não encontrou a chave recém-inserida);
+ * @retval - `6`: Inconsistência de dados (`btree_check_sorted` falhou) após uma REMOÇÃO;
+ * @retval - `7`: Estrutura inválida (`valid_btree` falhou) após uma REMOÇÃO;
+ * @retval - `8`: Falha na busca (`btree_search` ainda encontrou uma chave recém-removida).
+ */
+int stress_test_btree(const int N, const int random_rounds, const unsigned int seed, unsigned long long *tested_count) {
+    int status = 0;
+
+    int *data_base = (int *) malloc(sizeof(int) * N);
+    int *data_insert = (int *) malloc(sizeof(int) * N);
+    int *data_remove = (int *) malloc(sizeof(int) * N);
+    int *expected = (int *) malloc(sizeof(int) * N);
+    int *tree_buf = (int *) malloc(sizeof(int) * N);
+
+    if (!data_base || !data_insert || !data_remove || !expected || !tree_buf) {
+        status = 1;
+        goto cleanup;
+    }
+
+    for (int i = 0; i < N; i++) {
+        data_base[i] = i + 1;
+    }
+
+    srand(seed);
+    *tested_count = 0ULL;
+
+    // --- Cenário Crescente/Decrescente ---
+    for (int ins_desc = 0; ins_desc <= 1; ins_desc++) {
+        for (int rem_desc = 0; rem_desc <= 1; rem_desc++) {
+            memcpy(data_insert, data_base, sizeof(int) * N);
+            memcpy(data_remove, data_base, sizeof(int) * N);
+
+            if (ins_desc) perm_invert(data_insert, 0, N - 1);
+            if (rem_desc) perm_invert(data_remove, 0, N - 1);
+
+            status = run_btree_scenario(data_insert, data_remove, N, expected, tree_buf, (*tested_count) + 1, false);
+
+            if (status != 0) {
+                goto cleanup;
+            }
+            (*tested_count)++;
+        }
+    }
+
+    // --- Cenário Aleatório ---
+    for (int r = 0; r < random_rounds; r++) {
+        memcpy(data_insert, data_base, sizeof(int) * N);
+        memcpy(data_remove, data_base, sizeof(int) * N);
+
+        arr_shuffle(data_insert, N);
+        arr_shuffle(data_remove, N);
+
+        status = run_btree_scenario(data_insert, data_remove, N, expected, tree_buf, (*tested_count) + 1, false);
+
+        if (status != 0) {
+            goto cleanup;
+        }
+        (*tested_count)++;
+    }
+
+cleanup:
+    free(tree_buf);
+    free(expected);
+    free(data_remove);
+    free(data_insert);
+    free(data_base);
+
+    return status;
+}
+
+/**
+ * @brief Exibe a mensagem detalhada correspondente a um código de falha das baterias de teste.
+ * 
+ * @param[in] suite_name Nome identificador da bateria que falhou.
+ * @param[in] status Código numérico de erro retornado (`1` a `8`).
+ * @param[in] passed_count Quantidade de cenários validados antes da falha.
+ */
+void print_validation_error(const char *suite_name, const int status, const unsigned long long passed_count) {
+    printf("\nErro na bateria de testes [%s]: Testes abortados prematuramente.\n", suite_name);
+    printf("(Cenários bem sucedidos antes da falha: %llu)\n", passed_count);
+    printf("Detalhamento do erro: ");
+
+    switch (status) {
+        case 1:
+            printf("Código [1]: Falha de alocação de memória (arranjos auxiliares).\n");
+            break;
+        case 2:
+            printf("Código [2]: Falha ao criar/abrir a árvore em disco (\"btree_create\").\n");
+            break;
+        case 3:
+            printf("Código [3]: Inconsistência nos dados (\"btree_check_sorted\" falhou) após uma inserção.\n");
+            break;
+        case 4:
+            printf("Código [4]: Estrutura inválida (\"valid_btree\" falhou) após uma inserção.\n");
+            break;
+        case 5:
+            printf("Código [5]: Falha na busca (\"btree_search\" não encontrou chave recém-inserida).\n");
+            break;
+        case 6:
+            printf("Código [6]: Inconsistência nos dados (\"btree_check_sorted\" falhou) após uma remoção.\n");
+            break;
+        case 7:
+            printf("Código [7]: Estrutura inválida (\"valid_btree\" falhou) após uma remoção.\n");
+            break;
+        case 8:
+            printf("Código [8]: Falha na busca (\"btree_search\" encontrou chave já removida).\n");
+            break;
+        default:
+            printf("Código [?]: Erro desconhecido.\n");
+            break;
+    }
+
+    printf("\n");
+}
+
 int main() {
+    // --- Bateria 1: Força Bruta (Permutações Exaustivas) ---
     int DATA_BASE[] = {1, 2, 3, 4, 5};
-    const int N = sizeof(DATA_BASE) / sizeof(int); // Tamanho do arranjo `DATA_BASE`
+    const int N_BRUTE = sizeof(DATA_BASE) / sizeof(int); // Tamanho do arranjo `DATA_BASE`
 
     // Garante que o arranjo base está na menor permutação lexicográfica possível (ordenado em ordem crescente)
-    qsort(DATA_BASE, N, sizeof(int), int_comp); 
+    qsort(DATA_BASE, N_BRUTE, sizeof(int), int_comp); 
 
     unsigned long long permutacoesTestadas = 0ULL;
 
-    printf("\nIniciando bateria de testes B-Tree (T_PARAM = %d, N = %d)...\n", T_PARAM, N);
+    printf("\n[1/2] Iniciando bateria de força bruta (T_PARAM = %d, N = %d)...\n", T_PARAM, N_BRUTE);
 
-    int status = brute_force_btree_validation(DATA_BASE, N, &permutacoesTestadas);
+    int status = brute_force_btree_validation(DATA_BASE, N_BRUTE, &permutacoesTestadas);
 
-    if (status == 0) {
-        printf("\n%llu permutações distintas de inserções e remoções foram validadas com sucesso!\n", permutacoesTestadas);
-        return EXIT_SUCCESS;
-    } else {
-        printf("\nErro: Testes abortados prematuramente.\n");
-        printf("(Número de permutações bem sucedidas antes da falha: %llu)\n", permutacoesTestadas);
-        printf("Detalhamento do erro: ");
-
-        switch (status) {
-            case 1:
-                printf("Código [1]: Falha de alocação de memória (arranjos auxiliares).\n");
-                break;
-            case 2:
-                printf("Código [2]: Falha de alocação de memória (\"btree_alloc\").\n");
-                break;
-            case 3:
-                printf("Código [3]: Inconsistência nos dados (\"btree_check_sorted\" falhou) após uma inserção.\n");
-                break;
-            case 4:
-                printf("Código [4]: Estrutura inválida (\"valid_btree\" falhou) após uma inserção.\n");
-                break;
-            case 5:
-                printf("Código [5]: Falha na busca (\"btree_search\" não encontrou chave recém-inserida).\n");
-                break;
-            case 6:
-                printf("Código [6]: Inconsistência nos dados (\"btree_check_sorted\" falhou) após uma remoção.\n");
-                break;
-            case 7:
-                printf("Código [7]: Estrutura inválida (\"valid_btree\" falhou) após uma remoção.\n");
-                break;
-            case 8:
-                printf("Código [8]: Falha na busca (\"btree_search\" encontrou chave já removida).\n");
-                break;
-            default:
-                printf("Código [?]: Erro desconhecido.\n");
-                break;
-        }
-
-        printf("\n");
+    if (status != 0) {
+        print_validation_error("Força Bruta", status, permutacoesTestadas);
         return EXIT_FAILURE;
     }
+
+    printf("OK: %llu permutações distintas validadas com sucesso!\n", permutacoesTestadas);
+
+    // --- Bateria 2: Stress Test (Árvores Profundas) ---
+    const int N_STRESS = 500;
+    const int RANDOM_ROUNDS = 20;
+    const unsigned int SEED = 42U;
+
+    unsigned long long cenariosStress = 0ULL;
+
+    printf(
+        "\n[2/2] Iniciando Stress Test (T_PARAM = %d, N = %d, %d rodadas aleatórias, seed = %u)...\n",
+        T_PARAM, N_STRESS, RANDOM_ROUNDS, SEED
+    );
+
+    status = stress_test_btree(N_STRESS, RANDOM_ROUNDS, SEED, &cenariosStress);
+
+    if (status != 0) {
+        print_validation_error("Stress Test", status, cenariosStress);
+
+        return EXIT_FAILURE;
+    }
+
+    printf("OK: %llu cenários de estresse validados com sucesso!\n\n", cenariosStress);
+
+    return EXIT_SUCCESS;
 }
