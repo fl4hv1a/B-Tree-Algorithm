@@ -5,12 +5,29 @@
 #include <assert.h>
 
 #define T_PARAM 2 // O parâmetro `T` da árvore B (define o máximo e mínimo de chaves em um nó e deve ser >= 2)
+
 #define TAB_SIZE 4          // Quantos espaços devem ser utilizados para representar um "TAB" no terminal
+
 // #define SHOW_STEPS       // A existência dessa diretiva controla a impressão detalhada dos testes
+
+// Nome do arquivo onde os nós serão salvos no disco
+#define BTREE_FILENAME "btree.data"
+
+// Referência para um nó nulo no disco
+#define DISK_NULL (-1L)
 
 #if T_PARAM < 2
     #error "T_PARAM deve ser maior ou igual a 2!"
 #endif
+
+// Serve como um "ponteiro" para nós salvos no disco
+typedef long DiskOffset;
+
+typedef struct BTreeHeader {
+    int t_param;               // Grau mínimo `T_PARAM` gravado no arquivo
+    DiskOffset root_offset;    // Offset da raiz em `BTREE_FILENAME` (ou `DISK_NULL` se vazia)
+    DiskOffset free_list_head; // Cabeça da lista encadeada de blocos livres no arquivo (ou `DISK_NULL`)
+} BTreeHeader;
 
 typedef struct Node {
     int keys[2*T_PARAM-1]; // Arranjo de chaves presentes nesse nó
@@ -28,6 +45,146 @@ typedef struct BTreeSearchResult {
     Node *node; // Ponteiro para o nó onde a chave foi encontrada (ou `NULL`)
     int index;  // Índice da chave no arranjo de chaves do nó (ou `-1`, se não encontrada)
 } BTreeSearchResult;
+
+/**
+ * @brief Grava o cabeçalho (`BTreeHeader`) da Árvore B no início do arquivo em disco.
+ * 
+ * @details Posiciona o cursor no byte `0` (`SEEK_SET`) de `T->fp` e persiste o estado atual
+ *          de `T->header` (`t_param`, `root_offset` e `free_list_head`) em `BTREE_FILENAME`.
+ * 
+ * @param[in,out] T Ponteiro não-nulo para a Árvore B com arquivo aberto em `T->fp`.
+ */
+void disk_header_write(BTree *T) {
+    assert(T && T->fp);
+    int seek_ok = fseek(T->fp, 0L, SEEK_SET);
+    assert(seek_ok == 0);
+    size_t written = fwrite(&T->header, sizeof(BTreeHeader), 1, T->fp);
+    assert(written == 1);
+}
+
+/**
+ * @brief Lê o cabeçalho (`BTreeHeader`) da Árvore B a partir do início do arquivo em disco.
+ * 
+ * @details Posiciona o cursor no byte `0` (`SEEK_SET`) de `T->fp` e carrega os metadados
+ *          gravados no arquivo para `T->header`.
+ * 
+ * @param[in,out] T Ponteiro não-nulo para a Árvore B onde `T->header` será preenchido.
+ */
+void disk_header_read(BTree *T) {
+    assert(T && T->fp);
+    int seek_ok = fseek(T->fp, 0L, SEEK_SET);
+    assert(seek_ok == 0);
+    size_t read_ok = fread(&T->header, sizeof(BTreeHeader), 1, T->fp);
+    assert(read_ok == 1);
+}
+
+/**
+ * @brief Carrega um nó da Árvore B do arquivo em disco para a memória RAM.
+ * 
+ * @details Posiciona o cursor em `offset`, lê exatamente `sizeof(Node)` bytes
+ *          para `out_node` e incrementa o contador `T->disk_reads`.
+ * 
+ * @param[in,out] T Ponteiro não-nulo para a Árvore B com arquivo aberto em `T->fp`.
+ * @param[in] offset Deslocamento em bytes do nó no arquivo (deve ser diferente de `DISK_NULL`).
+ * @param[out] out_node Ponteiro para a estrutura `Node` em RAM onde os dados lidos serão gravados.
+ */
+void disk_read(BTree *T, DiskOffset offset, Node *out_node) {
+    assert(T && T->fp && out_node && offset != DISK_NULL);
+    int seek_ok = fseek(T->fp, offset, SEEK_SET);
+    assert(seek_ok == 0);
+    size_t read_ok = fread(out_node, sizeof(Node), 1, T->fp);
+    assert(read_ok == 1);
+    T->disk_reads++;
+}
+
+/**
+ * @brief Persiste um nó da Árvore B da memória RAM para o arquivo em disco.
+ * 
+ * @details Posiciona o cursor em `node->self_offset`, grava `sizeof(Node)` bytes
+ *          no arquivo e incrementa o contador `T->disk_writes`.
+ * 
+ * @param[in,out] T Ponteiro não-nulo para a Árvore B com arquivo aberto em `T->fp`.
+ * @param[in] node Ponteiro constante para o nó a ser salvo (com `self_offset != DISK_NULL`).
+ */
+void disk_write(BTree *T, const Node *node) {
+    assert(T && T->fp && node && node->self_offset != DISK_NULL);
+    int seek_ok = fseek(T->fp, node->self_offset, SEEK_SET);
+    assert(seek_ok == 0);
+    size_t written = fwrite(node, sizeof(Node), 1, T->fp);
+    assert(written == 1);
+    T->disk_writes++;
+}
+
+/**
+ * @brief Aloca um novo bloco de nó no arquivo em disco e o inicializa em RAM.
+ * 
+ * @details Reutiliza o primeiro bloco disponível da free-list (`T->header.free_list_head`),
+ *          ou expande o arquivo em `SEEK_END` caso a free-list esteja vazia. Inicializa todos
+ *          os campos do nó (zerando padding com `memset`, definindo `self_offset`, `isLeaf`,
+ *          `parent = DISK_NULL` e todos os `childs[i] = DISK_NULL`) e grava o bloco no disco
+ *          imediatamente para reservar fisicamente o espaço no arquivo.
+ * 
+ * @param[in,out] T Ponteiro não-nulo para a Árvore B com arquivo aberto em `T->fp`.
+ * @param[in] isLeaf Valor booleano definindo se o novo nó nasce como folha ou nó interno.
+ * @param[out] out_node Ponteiro para a estrutura `Node` em RAM que receberá o nó recém-alocado.
+ */
+void disk_alloc_node(BTree *T, bool isLeaf, Node *out_node) {
+    assert(T && T->fp && out_node);
+    DiskOffset new_offset;
+
+    if (T->header.free_list_head != DISK_NULL) {
+        // Reutiliza o primeiro bloco livre da free-list
+        new_offset = T->header.free_list_head;
+        Node free_slot;
+        disk_read(T, new_offset, &free_slot);
+        T->header.free_list_head = free_slot.parent; // `parent` guarda o próximo da free-list
+        disk_header_write(T);
+    } else {
+        // Aloca um novo bloco no final do arquivo
+        int seek_ok = fseek(T->fp, 0L, SEEK_END);
+        assert(seek_ok == 0);
+        new_offset = ftell(T->fp);
+        assert(new_offset >= (long)sizeof(BTreeHeader));
+    }
+
+    // Zera a struct inteira
+    memset(out_node, 0, sizeof(Node));
+    
+    out_node->self_offset = new_offset;
+    out_node->isLeaf = isLeaf;
+    out_node->keys_size = 0;
+    out_node->parent = DISK_NULL;
+
+    for (int i = 0; i < 2 * T_PARAM; i++) {
+        out_node->childs[i] = DISK_NULL;
+    }
+
+    // Escreve no disco para reservar fisicamente o espaço no arquivo
+    disk_write(T, out_node);
+}
+
+/**
+ * @brief Libera um bloco de nó no arquivo em disco, devolvendo-o para a free-list.
+ * 
+ * @details Sobrescreve o bloco em `offset` encadeando-o na cabeça da lista de blocos livres
+ *          (armazenando o antigo `free_list_head` no campo `parent`), atualiza
+ *          `T->header.free_list_head = offset` e persiste o cabeçalho no disco.
+ * 
+ * @param[in,out] T Ponteiro não-nulo para a Árvore B com arquivo aberto em `T->fp`.
+ * @param[in] offset Deslocamento em bytes do nó a ser liberado (deve ser diferente de `DISK_NULL`).
+ */
+void disk_free_node(BTree *T, DiskOffset offset) {
+    assert(T && T->fp && offset != DISK_NULL);
+
+    Node dead_node;
+    memset(&dead_node, 0, sizeof(Node));
+    dead_node.self_offset = offset;
+    dead_node.parent = T->header.free_list_head; // Encadeia na cabeça da free-list
+    disk_write(T, &dead_node);
+
+    T->header.free_list_head = offset;
+    disk_header_write(T);
+}
 
 /**
  * @brief Aloca um nó na memória heap.
